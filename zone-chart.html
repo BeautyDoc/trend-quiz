@@ -63,7 +63,7 @@
   <header>
     <h1>Zone Chart</h1>
     <p class="sub">Real candles for supply &amp; demand study — the foundation build: get real price data in, draw the chart. Mark supply &amp; demand zones by hand: tap a base, get the box in Mr. Black’s colors.</p>
-    <div class="ver">Zone Chart v0.7 · Segments + trend labels (Phase 1) · November 11, 2026</div>
+    <div class="ver">Zone Chart v0.8 · Deep monthly option (Twelve Data) · December 6, 2026</div>
   </header>
 
   <div class="card">
@@ -101,6 +101,8 @@
       <input type="file" id="csvfile" accept=".csv,.txt" class="hidden">
       <button class="ghost" id="pastebtn">Paste CSV</button>
       <button class="ghost" id="samplebtn">Load sample (QQQ, real data)</button>
+      <button class="ghost hidden" id="deepbtn">Deep monthly (Twelve Data)</button>
+      <span class="hint hidden" id="deephint">Up to 240 monthly candles straight from Twelve Data &mdash; its own monthly bars, so zone edges can differ a few cents from the daily-built monthly. Zones marked on the deep chart are saved separately. Shift+click forces a fresh pull.</span>
       <label class="f" style="flex-direction:row;align-items:center;gap:8px">Candles shown
         <input type="range" id="viewcount" min="30" max="300" step="10" value="120">
         <span id="viewcountval">120</span>
@@ -147,11 +149,12 @@
     <p>This page is step one of the supply &amp; demand zones tool: real candles in, chart drawn. Two doors, one chart — type a symbol and look it up, or import a CSV of candles (from thinkorswim or anywhere else). CSV imports of <i>daily</i> candles can be viewed as Weekly or Monthly too; the page builds those bars from the dailies.</p>
     <p><b>Relay contract</b> (for the lookup door): the relay receives <code>?symbol=AAPL&amp;tf=1wk</code> and returns Polygon aggregates JSON unchanged; the relay holds the Polygon key, sets the date window (free plan: 2 years of history), and caches each answer for about 12 hours — end-of-day data only changes once a day, so a whole class can share the free plan's allowance. When your Cloudflare relay goes live, paste its address above and lookup works for any stock or ETF, and for major currency pairs too (type <code>EURUSD</code>).</p>
     <p><b>Stored daily data:</b> every lookup pulls <b>daily</b> candles once and stores them in this browser for the rest of the day. Monthly and Weekly are rebuilt from those stored dailies, so switching timeframes — or pulling the same symbol again the same day — never uses another pull (or Twelve Data credit). The line under the chart always says whether the candles were just fetched or came from storage, and when. To force a fresh pull, hold <b>Shift</b> while clicking <b>Get chart</b>. The same rule applies intraday: one stored <b>hourly</b> pull per symbol per day (Twelve Data only — the relay serves daily candles) builds both the 1-hour chart and the 4-hour chart, which is assembled from the hourly candles. The <b>Reset view</b> button returns a stretched or squeezed chart to its baseline scale.</p>
+    <p><b>Deep monthly (option, Twelve Data only):</b> the <b>Deep monthly</b> button appears when the lookup source is Twelve Data and the timeframe is Monthly. It pulls Twelve Data&rsquo;s own monthly bars &mdash; up to 240 of them (20 years) &mdash; instead of building the monthly chart from the stored daily candles. Because those bars are the provider&rsquo;s own, a zone edge can sit a few cents away from the daily-built monthly, so zones marked on the deep chart are saved separately from zones on the regular monthly chart. One extra Twelve Data credit per symbol, cached for the rest of the day like the other pulls. Anyone using the relay (Polygon) source simply keeps the regular monthly view.</p>
     <p><b>Segments &amp; trend overlays:</b> the <b>Segments</b> toggle draws the course's segment swings — blue up, orange down, dashed while a segment is still forming (a segment completes only when a counter-direction candle closes; a single counter candle is a whole segment). The <b>Trend labels</b> toggle paints the trend state along the top of the chart and adds it to the readout line: green uptrend, red downtrend, gray consolidation. The engine follows the settled rulebook — bodies only, never wicks; a counter-trend gap is a segment by itself, extreme at the gap price; a trend needs the three-segment zigzag whose third segment crosses the first segment's extreme, and it ends on a candle close past the far control point. Everything is computed as of each candle's close: no look-ahead.</p>
     <p><b>Data honesty:</b> free and end-of-day feeds are delayed — perfect for zones, which are drawn on closed candles. Prices are as the provider reports them; nothing here is a recommendation.</p>
   </div>
 
-  <footer>Zone Chart v0.7 · Segments + trend labels (Phase 1 overlays) · Built November 5, 2026, updated November 11, 2026 · Companion to the Trend Quiz (suzel.com)</footer>
+  <footer>Zone Chart v0.8 · Segments + trend labels (Phase 1 overlays) · Built November 5, 2026, updated December 6, 2026 · Companion to the Trend Quiz (suzel.com)</footer>
 </div>
 <script>
 "use strict";
@@ -261,8 +264,9 @@ function tdSymbol(s){ s = s.trim().toUpperCase(); return /^[A-Z]{6}$/.test(s) ? 
 function polygonSymbol(s){ s = s.trim().toUpperCase(); return /^[A-Z]{6}$/.test(s) ? "C:" + s : s; }
 
 /* ---------- load + show ---------- */
-function showSeries(symbol, name, source, candles, baseTf){
-  state.series = {symbol, name, source, candles, baseTf};
+function tfName(){ return TF_LABEL[state.tf] + (state.series && state.series.deep && state.tf === "1mo" ? " · DEEP" : ""); }
+function showSeries(symbol, name, source, candles, baseTf, deep){
+  state.series = {symbol, name, source, candles, baseTf, deep: !!deep};
   state.hover = -1;
   state.hoverY = null;
   state.pScale = 1;
@@ -270,7 +274,7 @@ function showSeries(symbol, name, source, candles, baseTf){
   $("legend").innerHTML = "";
   $("legend").append(document.createTextNode(symbol + " "));
   const nm = document.createElement("span"); nm.className = "nm";
-  nm.textContent = (name ? name + " · " : "") + TF_LABEL[state.tf] + " · " + candles.length + " candles · " + fmtDate(first.t, state.tf) + " – " + fmtDate(last.t, state.tf);
+  nm.textContent = (name ? name + " · " : "") + tfName() + " · " + candles.length + " candles · " + fmtDate(first.t, state.tf) + " – " + fmtDate(last.t, state.tf);
   $("legend").append(nm);
   setStatus("Source: " + source);
   draw();
@@ -278,13 +282,14 @@ function showSeries(symbol, name, source, candles, baseTf){
   resetMark();
   refreshLegend();
   renderZoneList();
+  updateDeepBtn();
 }
 function refreshLegend(){
   if (!state.series) return;
   const candles = currentCandles();
   const nm = $("legend").querySelector(".nm");
   if (!nm || !candles.length) return;
-  nm.textContent = (state.series.name ? state.series.name + " · " : "") + TF_LABEL[state.tf] + " · " + candles.length + " candles · " + fmtDate(candles[0].t, state.tf) + " – " + fmtDate(candles[candles.length-1].t, state.tf);
+  nm.textContent = (state.series.name ? state.series.name + " · " : "") + tfName() + " · " + candles.length + " candles · " + fmtDate(candles[0].t, state.tf) + " – " + fmtDate(candles[candles.length-1].t, state.tf);
 }
 function aggregate4h(candles){
   /* 4-hour bars built from hourly bars: groups of up to 4 consecutive hours within each day */
@@ -374,6 +379,49 @@ async function doLookup(force){
     }
   } catch (e) {
     setStatus("Lookup failed: " + e.message, true);
+  }
+}
+/* ---------- deep monthly: Twelve Data's own monthly bars, up to 240 ----------
+   An option, never the default: the everyday Monthly is built from the stored
+   daily candles so Monthly/Weekly/Daily always agree with each other. The deep
+   pull asks Twelve Data for its own monthly series instead (1 credit, cached
+   for the rest of the day under its own key), and zones marked on it are
+   stored separately ("_deep") so the two monthly views never mix. */
+function updateDeepBtn(){
+  const show = $("provider").value === "twelvedata" && state.tf === "1mo";
+  $("deepbtn").classList.toggle("hidden", !show);
+  $("deephint").classList.toggle("hidden", !show);
+  $("deepbtn").classList.toggle("on", !!(state.series && state.series.deep && state.tf === "1mo"));
+}
+async function doDeepMonthly(force){
+  const raw = $("symbol").value.trim();
+  if (!raw) { setStatus("Type a symbol first.", true); return; }
+  if ($("provider").value !== "twelvedata"){ setStatus("Deep monthly history comes from Twelve Data \u2014 switch the Lookup source to Twelve Data first.", true); return; }
+  const sym = raw.toUpperCase();
+  if (!force){
+    const cached = readDailyCache("deep1mo", "twelvedata", sym);
+    if (cached){
+      state.rawDaily = null;
+      showSeries(sym, cached.name, "Twelve Data lookup \u00b7 DEEP monthly \u2014 Twelve Data's own monthly bars (up to 240) \u00b7 stored, fetched " + new Date(cached.at).toLocaleTimeString() + " \u00b7 no pull used", cached.candles, "1mo", true);
+      return;
+    }
+  }
+  const key = $("tdkey").value.trim() || localStorage.getItem("zc_tdkey") || "";
+  if (!key) { setStatus("Paste your free Twelve Data API key first (it is kept only in this browser).", true); return; }
+  localStorage.setItem("zc_tdkey", key);
+  setStatus("Fetching " + sym + " deep monthly candles from Twelve Data (up to 240 monthly bars)\u2026");
+  try {
+    const url = "https://api.twelvedata.com/time_series?symbol=" + encodeURIComponent(tdSymbol(raw)) +
+                "&interval=1month&outputsize=240&apikey=" + encodeURIComponent(key);
+    const r = await fetch(url);
+    const j = await r.json();
+    const p = parseTwelveData(j);
+    if (!p.candles.length) throw new Error("No monthly candles came back for that symbol.");
+    state.rawDaily = null;
+    writeDailyCache("deep1mo", "twelvedata", sym, p.name, p.candles);
+    showSeries(sym, p.name, "Twelve Data lookup \u00b7 DEEP monthly \u2014 Twelve Data's own monthly bars \u00b7 fetched " + new Date().toLocaleTimeString() + " \u00b7 stored for today", p.candles, "1mo", true);
+  } catch (e) {
+    setStatus("Deep monthly lookup failed: " + e.message, true);
   }
 }
 async function doIntradayLookup(force){
@@ -803,7 +851,7 @@ function drawTrendOverlay(candlesAll, vis, x, y, padL, padT, plotW){
 
 /* ============================== zones ============================== */
 let markMode = false, markA = -1, markB = -1;
-function zoneStoreKey(){ return state.series ? "zc_zones_" + state.series.symbol + "_" + state.tf : null; }
+function zoneStoreKey(){ return state.series ? "zc_zones_" + state.series.symbol + "_" + state.tf + (state.series.deep && state.tf === "1mo" ? "_deep" : "") : null; }
 function readZones(){
   const k = zoneStoreKey(); if (!k) return [];
   try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch(e){ return []; }
@@ -943,6 +991,7 @@ $("tfseg").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   document.querySelectorAll("#tfseg button").forEach(x => x.classList.toggle("on", x === b));
   state.tf = b.dataset.tf;
+  updateDeepBtn();
   resetMark();
   if (!state.series) { renderZoneList(); return; }
   const intra = state.tf === "1h" || state.tf === "4h";
@@ -963,9 +1012,11 @@ $("provider").addEventListener("change", () => {
   const relay = $("provider").value === "relay";
   $("tdkeyrow").classList.toggle("hidden", relay);
   $("relayrow").classList.toggle("hidden", !relay);
+  updateDeepBtn();
   try { localStorage.setItem("zc_provider", $("provider").value); } catch(e){}
 });
 $("go").addEventListener("click", e => lookupCurrent(!!e.shiftKey));
+$("deepbtn").addEventListener("click", e => doDeepMonthly(!!e.shiftKey));
 $("symbol").addEventListener("keydown", e => { if (e.key === "Enter") lookupCurrent(false); });
 $("csvbtn").addEventListener("click", () => $("csvfile").click());
 $("csvfile").addEventListener("change", () => {
@@ -1016,6 +1067,7 @@ $("relayurl").value = localStorage.getItem("zc_relay") || "https://zone-relay.mi
   $("provider").value = saved;
   $("tdkeyrow").classList.toggle("hidden", saved === "relay");
   $("relayrow").classList.toggle("hidden", saved !== "relay");
+  updateDeepBtn();
 })();
 loadSample();
 </script>
