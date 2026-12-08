@@ -22,8 +22,13 @@
   .soon { opacity:.55; }
   form { background:#1e2126; border:1px solid #2c3038; border-radius:12px; padding:20px 18px; }
   label { display:block; font-size:14px; color:#9aa0a6; margin-bottom:8px; }
-  input[type=password] { width:100%; box-sizing:border-box; font-size:16px; padding:10px 12px;
+  input[type=password], input[type=text] { width:100%; box-sizing:border-box; font-size:16px; padding:10px 44px 10px 12px;
          border-radius:8px; border:1px solid #2c3038; background:#14161a; color:#e8eaed; }
+  .pwwrap { position:relative; }
+  .eye { position:absolute; right:6px; top:50%; transform:translateY(-50%); width:34px; height:34px;
+         margin:0; padding:6px; background:transparent; border:0; border-radius:6px; cursor:pointer; color:#9aa0a6; }
+  .eye:hover { color:#e8eaed; }
+  .eye svg { display:block; width:22px; height:22px; }
   button { margin-top:14px; width:100%; font-size:16px; padding:11px; border:0; border-radius:8px;
            background:#3b82f6; color:#fff; cursor:pointer; }
   button.ghost { background:transparent; color:#9aa0a6; border:1px solid #2c3038; font-size:13px; padding:8px; }
@@ -38,7 +43,13 @@
   <div id="gate">
     <form id="pwform">
       <label for="pw">Password</label>
-      <input type="password" id="pw" autocomplete="current-password">
+      <div class="pwwrap">
+        <input type="password" id="pw" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+        <button class="eye" id="eye" type="button" aria-label="Show password" title="Show / hide password">
+          <svg id="eyeopen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg id="eyeclosed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+        </button>
+      </div>
       <div class="err" id="err"></div>
       <button type="submit">Unlock</button>
     </form>
@@ -49,7 +60,7 @@
   </div>
 </main>
 <script>
-var SALT = "OB147Ymht00zOy1iwaFKCg==", IV = "ELiqOJVnZFwCtnJK", DATA = "du3KscgV7AFOcb5mEdykiYAypKNaDW/zBFu0dOcDFmD0h135WkSgYuALPlzYn383fgXYZZm50bhVyGKIOpTDhJstlbjDNbNEUetzI38lCaju33MIr/qKqpHg7fKwslbzMUWR1CZyL3S6djc3+cDBdD7l2DcYT+AfclUa7afw1gwHkdJfuoVhS6VsU2wYqBjsqMb2WtOhHroVT0R9p05GQKuJcJuDD2oTKvvz2UN80AWa58dNlwOqnEhCFKUpY5aMAn7c6r/prwBIjCFEbxBasoetlO+IMwb51a3oY5SnquaA7W8axR41xG2Ad5rSR7pDchLnHe80OsEdAnKRdbFPxkM/2cpHVuvwp3t8JSHGkhsNKZ0t/j7MWP0kgEI2yzUuwplhf1diqdQc0iT790zl9cthqN9+p+GLXCRamlhq2NwzfiMKMytGgC7JxZtYROWVApiVjC++iWL969YIcSBpDUIeVh2W7CkhQLh40FKL635xMZEjTxORhAsdW7A5KFlTwNPen35uWw0hufpwsyRRtQrtq/jU1Tid2hhnHFGq6xyDqibgzKbdimt6eXJ7NANTAnt6TAWc/9RTCY+giPoiV5R02sZO0e1Fi2LhqSWoC02kZ7M7LfCnbbY+NLFcj8Yhw1C+tUSy6ZS/MOQBniSknKorIcqfXlX7xV9nWjxte1Y+lqOe7fnkd7O7/PAbizl5bak8L6CiQPvFyTxCFs4+Ql3oWtNO450+ELRtompZeRfJpUrw+txhIi/Han/mZoCSCTjUsRc+ebUoyArtZC1+BreiWpailjqVkmR4TxbCy0oudqIzFBsIIekPXjef1qFn/HsfYH58jwQSibpBgB9Y+DAJrP6fv889ykiGZqziMEDoMICumuzOJRzDLD1Flbl59JpBG47yWSBjq6n4sYHhucsBbyzPPS79XRRmsl+T9FM8xxrlN+3QhoICmbcNMw/5pc/P00mFlv89+eBz";
+var SALT = "OehcT20GbHe0CNRQXpzJWw==", IV = "A/zbaAvdJoNg8DiR", DATA = "dkV5Nm5M/A3ZJ78VETJXAEV6z4wpSHJazlbiasL0hciYZHVHgGMeRVy/xGfU1ahtospB99F9v3ALsc2DJz2ppSVN7xOCu7auPp2BdLK6TycKc/w+9fRQYr4uNs7mA4SqUGoV6GNTGxIgxFxonKmZfOLxwTIzcVTQeIpTCwkc2XJMmdqjZWu9fUTOzMy+WM+qlAFINRxidvF1xMLcIckU8flEdwB2oGJPNN3ZXkB0oTQrFpjC1z3jBlrAEs9Boos5RlJpSGoPNFbB3CM0RiMkLWERvEFrKrCK4kNKUgVOCzDO8bu/XmzgcBqj2cghdqSjHsysNBYTC84U3ME9jeAA+AT4rvXbCyd4a2quhlymKJbMQrf+9gY4qkCxDK+WGsBUUTCYWkFGXPOw8vcVIVod/QV00t1UjcdHBMSeJCkq7Eb1oMaxCb5hVJFU8/fBvAfyqXkuLcf0myVcVnO/uXC4vZdD7X55hkh7aX7liy6W4w82WLWur8U7JM4Kx4JlcxzMjkZZXT6J84HawpaFuXFXlftYcA1K19VTWN3nVbeCAgKScVT6EB/zYJHns6MMVrMQGORvZr3X+ShVeEu4NYuzU+iIWUKtfzshrR46IwXs5YddtKG9xza2gd5CNA2NRKELg8BiWQJ9QrgvFWxpaBY8YvDrVQXn+gQOYDKips1W8uemRR44tcmkW89Jss1mXsaVpVnPYQwJhDYuoxHgSFqUKQ5jOfVxkzEVVLoPWXXKmrbh6LNlNmr5I/1zwHyEPEtd/fjzmee+/Ryr6GZSK5jhBta3aM83dmbGasMlYnmNsv0ES4B3PJCVZaI7yoyixL1XsYadlfA0MmweGzdGlCIioyKukVivBD+TqK1jIe+gmD50qLFl8saQwq/ZS85Ipau6pR4rgJlR6W9OvjnkuKUWJcij5E77+w1uDPQJ4ZnHqq5OJ6/cx25Sf6LcDtdkJ6Xeao+5ijC9Vt/9B9Tv";
 function b64d(s){ var bin = atob(s), u = new Uint8Array(bin.length); for (var i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
 async function unlock(pw){
   var km = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
@@ -75,14 +86,31 @@ function show(items){
   document.getElementById("list").hidden = false;
 }
 async function tryUnlock(pw, save){
-  try {
-    var items = await unlock(pw);
-    if (save) try { localStorage.setItem("menu_pw", pw); } catch(e){}
-    show(items);
-  } catch(e) {
-    document.getElementById("err").textContent = "That password doesn't open it.";
+  // Try the entry as typed, then trimmed, then trimmed + lowercased —
+  // phone keyboards love to capitalize or pad, and this gate is a
+  // keep-nosy-people-out screen, not a vault.
+  var variants = [pw];
+  var t = pw.trim(); if (variants.indexOf(t) < 0) variants.push(t);
+  var l = t.toLowerCase(); if (variants.indexOf(l) < 0) variants.push(l);
+  for (var i = 0; i < variants.length; i++) {
+    try {
+      var items = await unlock(variants[i]);
+      if (save) try { localStorage.setItem("menu_pw", variants[i]); } catch(e){}
+      show(items);
+      return;
+    } catch(e) { /* try next variant */ }
   }
+  document.getElementById("err").textContent = "That password doesn't open it.";
 }
+document.getElementById("eye").addEventListener("click", function(){
+  var inp = document.getElementById("pw");
+  var showPw = inp.type === "password";
+  inp.type = showPw ? "text" : "password";
+  document.getElementById("eyeopen").hidden = showPw;
+  document.getElementById("eyeclosed").hidden = !showPw;
+  this.setAttribute("aria-label", showPw ? "Hide password" : "Show password");
+  inp.focus();
+});
 document.getElementById("pwform").addEventListener("submit", function(ev){
   ev.preventDefault();
   tryUnlock(document.getElementById("pw").value, true);
