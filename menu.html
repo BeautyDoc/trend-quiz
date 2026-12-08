@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Menu</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         background:#14161a; color:#e8eaed; display:flex; justify-content:center; }
+  main { width:100%; max-width:560px; padding:32px 20px 48px; box-sizing:border-box; }
+  h1 { font-size:22px; font-weight:600; margin:8px 0 4px; }
+  p.sub { color:#9aa0a6; margin:0 0 24px; font-size:14px; }
+  .card { display:block; background:#1e2126; border:1px solid #2c3038; border-radius:12px;
+          padding:16px 18px; margin:0 0 12px; text-decoration:none; color:inherit; }
+  a.card:hover { border-color:#4a5160; }
+  .card .name { font-size:17px; font-weight:600; }
+  .card .desc { color:#9aa0a6; font-size:14px; margin-top:4px; line-height:1.45; }
+  .tag { float:right; font-size:11px; letter-spacing:.06em; text-transform:uppercase;
+         color:#9aa0a6; border:1px solid #2c3038; border-radius:999px; padding:2px 8px; }
+  .soon { opacity:.55; }
+  form { background:#1e2126; border:1px solid #2c3038; border-radius:12px; padding:20px 18px; }
+  label { display:block; font-size:14px; color:#9aa0a6; margin-bottom:8px; }
+  input[type=password] { width:100%; box-sizing:border-box; font-size:16px; padding:10px 12px;
+         border-radius:8px; border:1px solid #2c3038; background:#14161a; color:#e8eaed; }
+  button { margin-top:14px; width:100%; font-size:16px; padding:11px; border:0; border-radius:8px;
+           background:#3b82f6; color:#fff; cursor:pointer; }
+  button.ghost { background:transparent; color:#9aa0a6; border:1px solid #2c3038; font-size:13px; padding:8px; }
+  .err { color:#f28b82; font-size:14px; min-height:18px; margin-top:10px; }
+  #gate, #list { margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Projects</h1>
+  <p class="sub">Everything on this site, in one place.</p>
+  <div id="gate">
+    <form id="pwform">
+      <label for="pw">Password</label>
+      <input type="password" id="pw" autocomplete="current-password">
+      <div class="err" id="err"></div>
+      <button type="submit">Unlock</button>
+    </form>
+  </div>
+  <div id="list" hidden>
+    <div id="cards"></div>
+    <button class="ghost" id="lock" type="button">Lock this device</button>
+  </div>
+</main>
+<script>
+var SALT = "OB147Ymht00zOy1iwaFKCg==", IV = "ELiqOJVnZFwCtnJK", DATA = "du3KscgV7AFOcb5mEdykiYAypKNaDW/zBFu0dOcDFmD0h135WkSgYuALPlzYn383fgXYZZm50bhVyGKIOpTDhJstlbjDNbNEUetzI38lCaju33MIr/qKqpHg7fKwslbzMUWR1CZyL3S6djc3+cDBdD7l2DcYT+AfclUa7afw1gwHkdJfuoVhS6VsU2wYqBjsqMb2WtOhHroVT0R9p05GQKuJcJuDD2oTKvvz2UN80AWa58dNlwOqnEhCFKUpY5aMAn7c6r/prwBIjCFEbxBasoetlO+IMwb51a3oY5SnquaA7W8axR41xG2Ad5rSR7pDchLnHe80OsEdAnKRdbFPxkM/2cpHVuvwp3t8JSHGkhsNKZ0t/j7MWP0kgEI2yzUuwplhf1diqdQc0iT790zl9cthqN9+p+GLXCRamlhq2NwzfiMKMytGgC7JxZtYROWVApiVjC++iWL969YIcSBpDUIeVh2W7CkhQLh40FKL635xMZEjTxORhAsdW7A5KFlTwNPen35uWw0hufpwsyRRtQrtq/jU1Tid2hhnHFGq6xyDqibgzKbdimt6eXJ7NANTAnt6TAWc/9RTCY+giPoiV5R02sZO0e1Fi2LhqSWoC02kZ7M7LfCnbbY+NLFcj8Yhw1C+tUSy6ZS/MOQBniSknKorIcqfXlX7xV9nWjxte1Y+lqOe7fnkd7O7/PAbizl5bak8L6CiQPvFyTxCFs4+Ql3oWtNO450+ELRtompZeRfJpUrw+txhIi/Han/mZoCSCTjUsRc+ebUoyArtZC1+BreiWpailjqVkmR4TxbCy0oudqIzFBsIIekPXjef1qFn/HsfYH58jwQSibpBgB9Y+DAJrP6fv889ykiGZqziMEDoMICumuzOJRzDLD1Flbl59JpBG47yWSBjq6n4sYHhucsBbyzPPS79XRRmsl+T9FM8xxrlN+3QhoICmbcNMw/5pc/P00mFlv89+eBz";
+function b64d(s){ var bin = atob(s), u = new Uint8Array(bin.length); for (var i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
+async function unlock(pw){
+  var km = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
+  var key = await crypto.subtle.deriveKey(
+    { name:"PBKDF2", salt:b64d(SALT), iterations:100000, hash:"SHA-256" },
+    km, { name:"AES-GCM", length:256 }, false, ["decrypt"]);
+  var plain = await crypto.subtle.decrypt({ name:"AES-GCM", iv:b64d(IV) }, key, b64d(DATA));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+function show(items){
+  var wrap = document.getElementById("cards"); wrap.innerHTML = "";
+  items.forEach(function(it){
+    var el = document.createElement(it.url ? "a" : "div");
+    el.className = "card" + (it.url ? "" : " soon");
+    if (it.url) el.href = it.url;
+    el.innerHTML = '<span class="tag"></span><div class="name"></div><div class="desc"></div>';
+    el.querySelector(".tag").textContent = it.tag;
+    el.querySelector(".name").textContent = it.name;
+    el.querySelector(".desc").textContent = it.desc;
+    wrap.appendChild(el);
+  });
+  document.getElementById("gate").hidden = true;
+  document.getElementById("list").hidden = false;
+}
+async function tryUnlock(pw, save){
+  try {
+    var items = await unlock(pw);
+    if (save) try { localStorage.setItem("menu_pw", pw); } catch(e){}
+    show(items);
+  } catch(e) {
+    document.getElementById("err").textContent = "That password doesn't open it.";
+  }
+}
+document.getElementById("pwform").addEventListener("submit", function(ev){
+  ev.preventDefault();
+  tryUnlock(document.getElementById("pw").value, true);
+});
+document.getElementById("lock").addEventListener("click", function(){
+  try { localStorage.removeItem("menu_pw"); } catch(e){}
+  location.reload();
+});
+(function(){
+  var saved = null;
+  try { saved = localStorage.getItem("menu_pw"); } catch(e){}
+  if (saved) tryUnlock(saved, false);
+})();
+</script>
+</body>
+</html>
