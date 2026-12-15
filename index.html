@@ -262,7 +262,7 @@ var PRISTINE_HTML = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
    panel quotes it, and screenshots carry it — so a stale copy (an
    old saved file, the Netlify backup, an older shared link) can be
    told apart from the current build at a glance. */
-var QUIZ_VERSION = "v2026.12.14.4";
+var QUIZ_VERSION = "v2026.12.14.5";
 var QUIZ_BUILD_DATE = "December 14, 2026";
 
 /* ---------------- utilities ---------------- */
@@ -4132,10 +4132,15 @@ function parseRelayCandles(json) {
   return out;
 }
 /* Window size matches the generated charts (24-40 candles) where the
-   series allows; monthly history is only ~25 candles, so monthly
-   windows are shorter and can repeat sooner. */
+   series allows. Monthly history is only ~25 candles: a 20-candle
+   window has just ~6 possible start positions, so a 10-chart run
+   necessarily repeats. 16 monthly candles (16 months — still well
+   over a year of trend to read) gives ~10 distinct starts, and
+   makeTickerQuestions deals starts without repeats until they run
+   out. Shorter still would multiply starts further but leave too
+   little trend on screen to judge. */
 function tickerWindowSize(tf, available) {
-  var want = tf === "1mo" ? 20 : 32;
+  var want = tf === "1mo" ? 16 : 32;
   return Math.min(want, available);
 }
 function pickWindow(candles, size, rng) {
@@ -4263,7 +4268,7 @@ function fetchTickerSeries(symbol, tf) {
     return series;
   });
 }
-function makeTickerQuestion(symbol, tf, series, win) {
+function makeTickerQuestion(symbol, tf, series, win, start) {
   var size = tickerWindowSize(tf, series.length);
   if (!win) win = pickWindow(series, size);
   var partial = win[win.length - 1].t === series[series.length - 1].t &&
@@ -4280,7 +4285,7 @@ function makeTickerQuestion(symbol, tf, series, win) {
     symbol: symbol, tf: tf, tfLabel: TF_LABELS[tf] || tf,
     from: fmtCandleDate(win[0].t), to: fmtCandleDate(win[win.length - 1].t),
     latest: win[win.length - 1].t === series[series.length - 1].t,
-    partial: partial
+    partial: partial, start: start == null ? -1 : start
   };
   return chart;
 }
@@ -4289,16 +4294,54 @@ function makeTickerQuestion(symbol, tf, series, win) {
    recent window — the current price action, for reading a position
    you hold — then steps each following window back by a quarter of
    a window, so a set walks back through recent history instead of
-   repeating the same chart; when the steps run off the start of a
-   short series (monthly, endless Master queues) the remaining
-   charts fall back to random windows. */
-function makeTickerQuestions(symbol, tf, series, count) {
+   repeating the same chart. Either way windows are dealt by start
+   position without repeats until every start has been used, then
+   reshuffled with no back-to-back repeat — monthly history (~25
+   candles, 16-candle windows, ~10 starts) still repeats on a long
+   run, but never sooner than it must. */
+function shuffledStarts(starts, avoidFirst) {
+  var a = starts.slice();
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  /* No immediate repeat across a reshuffle boundary. */
+  if (a.length > 1 && avoidFirst != null && a[0] === avoidFirst) {
+    var k = 1 + Math.floor(Math.random() * (a.length - 1));
+    var u = a[0]; a[0] = a[k]; a[k] = u;
+  }
+  return a;
+}
+function makeTickerQuestions(symbol, tf, series, count, avoidStart) {
   var size = tickerWindowSize(tf, series.length);
   var step = Math.max(1, Math.floor(size / 4));
-  var qs = [];
+  var maxStart = Math.max(0, series.length - size);
+  var all = [];
+  for (var a = 0; a <= maxStart; a++) all.push(a);
+  var order = [];
+  if (TICKER_WINDOW === "latest") {
+    /* Latest first, then quarter-window steps back, then every
+       remaining start shuffled — no window repeats until all of
+       them have had a turn. */
+    var used = {};
+    for (var b = maxStart; b >= 0; b -= step) { order.push(b); used[b] = true; }
+    var rest = all.filter(function (x) { return !used[x]; });
+    order = order.concat(shuffledStarts(rest, null));
+  } else {
+    order = shuffledStarts(all, avoidStart);
+  }
+  var qs = [], prev = avoidStart;
   for (var i = 0; i < count; i++) {
-    var win = TICKER_WINDOW === "latest" ? latestWindow(series, size, i * step) : null;
-    qs.push(makeTickerQuestion(symbol, tf, series, win));
+    if (i >= order.length) {
+      /* Starts exhausted (long Master run, short monthly series):
+         reshuffle the whole deck, never repeating the last chart
+         back-to-back. */
+      order = order.concat(shuffledStarts(all, prev));
+    }
+    var start = order[i];
+    prev = start;
+    qs.push(makeTickerQuestion(symbol, tf, series,
+      series.slice(start, start + size), start));
   }
   return qs;
 }
@@ -4375,7 +4418,8 @@ function tickerGateHtml(prefix) {
     (mode === "random" ? " hidden" : "") + ">" +
     '<div class="replayrow" id="' + prefix + 'TickerRow"' +
     (mode === "choose" ? "" : " hidden") + '>' +
-    '<input class="txtin" id="' + prefix + 'TickerIn" type="text" placeholder="Ticker, e.g. AAPL" ' +
+    '<input class="txtin" id="' + prefix + 'TickerIn" type="text" placeholder="Ticker, e.g. AAPL" value="' +
+    esc(TICKER_SYMBOL) + '" ' +
     'autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Ticker symbol"></div>' +
     '<div class="styleopt"><span class="styleopt-label">Timeframe</span>' +
     '<span class="segctl" role="group" aria-label="Timeframe">' +
@@ -4392,6 +4436,10 @@ function tickerGateHtml(prefix) {
     "Latest — the most recent candles first, then stepping back through recent " +
     "history. The ticker and dates stay hidden until you\'ve answered. " +
     "<strong>Educational only — not trading advice. Do your own research.</strong></p>" +
+    '<p class="small" id="' + prefix + 'MonthlyNote"' + (TICKER_TF === "1mo" ? "" : " hidden") +
+    ">Monthly history is only about 25 candles, so monthly charts use 16-candle " +
+    "windows and will repeat on a long run — windows are shuffled so the same " +
+    "chart doesn't come back until the others have had a turn.</p>" +
     '<p class="err" id="' + prefix + 'TickerErr" hidden></p></div>';
 }
 function bindTickerGate(prefix) {
@@ -4403,12 +4451,16 @@ function bindTickerGate(prefix) {
     document.getElementById(prefix + "SrcChoose").classList.toggle("on", m === "choose");
     document.getElementById(prefix + "TickerPanel").hidden = m === "random";
     document.getElementById(prefix + "TickerRow").hidden = m !== "choose";
+    if (m === "choose") document.getElementById(prefix + "TickerIn").value = TICKER_SYMBOL;
   }
   document.getElementById(prefix + "SrcRandom").addEventListener("click", function () { setMode("random"); });
   document.getElementById(prefix + "SrcSurprise").addEventListener("click", function () { setMode("surprise"); });
   document.getElementById(prefix + "SrcChoose").addEventListener("click", function () { setMode("choose"); });
+  var gateIn = document.getElementById(prefix + "TickerIn");
+  gateIn.addEventListener("input", function () { TICKER_SYMBOL = gateIn.value; });
   function setTf(tf) {
     TICKER_TF = tf;
+    document.getElementById(prefix + "MonthlyNote").hidden = tf !== "1mo";
     document.getElementById(prefix + "TfMonthly").classList.toggle("on", tf === "1mo");
     document.getElementById(prefix + "TfWeekly").classList.toggle("on", tf === "1wk");
     document.getElementById(prefix + "TfDaily").classList.toggle("on", tf === "1d");
@@ -4433,7 +4485,8 @@ function resolveGateSource(prefix) {
   if (TICKER_SURPRISE) {
     symbol = TICKER_LIST[Math.floor(Math.random() * TICKER_LIST.length)];
   } else {
-    symbol = cleanTicker(document.getElementById(prefix + "TickerIn").value);
+    TICKER_SYMBOL = document.getElementById(prefix + "TickerIn").value;
+    symbol = cleanTicker(TICKER_SYMBOL);
     if (!symbol) {
       return Promise.reject(new Error(
         "Type a ticker symbol like AAPL — or pick Random ticker."));
@@ -4451,15 +4504,19 @@ function resolveGateSource(prefix) {
     return { symbol: symbol, series: series };
   });
 }
-function tickerQueue(src, count) {
+function tickerQueue(src, count, avoidStart) {
   if (!src) return null;
-  return makeTickerQuestions(src.symbol, TICKER_TF, src.series, count);
+  return makeTickerQuestions(src.symbol, TICKER_TF, src.series, count, avoidStart);
 }
 function nextRunChart(run) {
-  if (run && run.queue && run.queue.length) return run.queue.shift();
+  if (run && run.queue && run.queue.length) {
+    var q = run.queue.shift();
+    if (q.tickerInfo) run.lastTickerStart = q.tickerInfo.start;
+    return q;
+  }
   if (run && run.src) {  // endless run outran its queue: re-window the same series
-    run.queue = tickerQueue(run.src, 40);
-    return run.queue.shift();
+    run.queue = tickerQueue(run.src, 40, run.lastTickerStart);
+    return nextRunChart(run);
   }
   return genExpertChart();
 }
@@ -5143,6 +5200,7 @@ var DATA_MODE = "random";   // "random" generated candles | "ticker" real market
 var TICKER_TF = "1d";       // relay timeframe: "1mo" | "1wk" | "1d"
 var TICKER_SURPRISE = false; // true: Surprise me — one random ticker drawn per set/run
 var TICKER_WINDOW = "random"; // "random" historical window | "latest" most recent candles
+var TICKER_SYMBOL = "";     // typed symbol, shared by start screen and Expert/Master gates
 var ex = null;         // Expert run state {phase, streak, t0, timer, nextTimer, lock, chart, result}
 var mx = null;         // Master run state {phase, streak, t0, deadline, timer, nextTimer, lock, chart, result}
 var bd = null;         // Segment Summary state {step}
@@ -5632,7 +5690,10 @@ function renderIntro() {
     '<button type="button" class="segbtn' + (DATA_MODE === "ticker" ? " on" : "") + '" id="modeTicker">Real ticker</button>' +
     "</span></div>" +
     '<div class="tickerpanel" id="tickerPanel"' + (DATA_MODE === "ticker" ? "" : " hidden") + '>' +
-    '<div class="replayrow"><input class="txtin" id="tickerIn" type="text" placeholder="Ticker, e.g. AAPL" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Ticker symbol">' +
+    '<div class="replayrow"><input class="txtin" id="tickerIn" type="text" placeholder="' +
+    (TICKER_SURPRISE ? "Surprise me — a random ticker" : "Ticker, e.g. AAPL") +
+    '" value="' + (TICKER_SURPRISE ? "" : esc(TICKER_SYMBOL)) +
+    '" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Ticker symbol">' +
     '<button class="btn" id="tickerSurprise" type="button">Surprise me</button></div>' +
     '<div class="styleopt"><span class="styleopt-label">Timeframe</span>' +
     '<span class="segctl" role="group" aria-label="Timeframe">' +
@@ -5645,7 +5706,7 @@ function renderIntro() {
     '<button type="button" class="segbtn' + (TICKER_WINDOW === "random" ? " on" : "") + '" id="winRandom">Random window</button>' +
     '<button type="button" class="segbtn' + (TICKER_WINDOW === "latest" ? " on" : "") + '" id="winLatest">Latest</button>' +
     "</span></div>" +
-    '<p class="small">Ten real charts: each a random window of that ticker\'s history, or Latest — the most recent candles first (handy for reading a position you hold), then stepping back through recent history. The ticker and dates stay hidden until you\'ve answered — then they\'re revealed with the verdict. Monthly history is short, so monthly windows repeat sooner. Real charts can be genuinely ambiguous; the rules still give the verdict.</p>' +
+    '<p class="small">Ten real charts: each a random window of that ticker\'s history, or Latest — the most recent candles first (handy for reading a position you hold), then stepping back through recent history. The ticker and dates stay hidden until you\'ve answered — then they\'re revealed with the verdict. Monthly history is only about 25 candles, so monthly charts use 16-candle windows and repeat on a long run — shuffled so the same chart does not come back until the others have had a turn. Real charts can be genuinely ambiguous; the rules still give the verdict.</p>' +
     '<p class="small"><strong>Educational only — not trading advice. Do your own research.</strong></p>' +
     '<p class="err" id="tickerErr" hidden></p></div>' +
     '<div class="styleopt"><span class="styleopt-label">Chart style</span>' +
@@ -5716,18 +5777,22 @@ function renderIntro() {
   document.getElementById("tfWeekly").addEventListener("click", function () { setTickerTf("1wk"); });
   document.getElementById("tfDaily").addEventListener("click", function () { setTickerTf("1d"); });
   document.getElementById("tickerSurprise").addEventListener("click", function () {
+    /* The typed symbol is kept underneath, so switching back to
+       Choose ticker (here or on a gate) restores it. */
     TICKER_SURPRISE = true;
     document.getElementById("tickerIn").value = "";
     document.getElementById("tickerIn").placeholder = "Surprise me — a random ticker";
   });
   document.getElementById("tickerIn").addEventListener("input", function () {
     TICKER_SURPRISE = false;
+    TICKER_SYMBOL = document.getElementById("tickerIn").value;
     document.getElementById("tickerIn").placeholder = "Ticker, e.g. AAPL";
   });
   document.getElementById("start").addEventListener("click", function () {
+    if (!TICKER_SURPRISE) TICKER_SYMBOL = document.getElementById("tickerIn").value;
     if (DATA_MODE === "ticker" && STYLE_PICK !== "expert" && STYLE_PICK !== "master") {
       if (TICKER_SURPRISE) { startTickerSet(null); return; }
-      var sym = cleanTicker(document.getElementById("tickerIn").value);
+      var sym = cleanTicker(TICKER_SYMBOL);
       if (!sym) {
         var terr = document.getElementById("tickerErr");
         terr.textContent = "Type a ticker symbol like AAPL — or tap Surprise me for a random one.";
@@ -6336,7 +6401,7 @@ function renderExpertGate() {
       startExpertRun(src);
     }).catch(function (e) { gateFail("ex", "exStart", e); });
   });
-  document.getElementById("exGateHome").addEventListener("click", renderIntro);
+  document.getElementById("exGateHome").addEventListener("click", function () { if (!TICKER_SURPRISE) TICKER_SYMBOL = document.getElementById("exTickerIn").value; renderIntro(); });
   bindBoardClear(function () { renderExpertGate(); });
 }
 
@@ -6696,7 +6761,7 @@ function renderMasterGate() {
       startMasterRun(src);
     }).catch(function (e) { gateFail("mx", "mxStart", e); });
   });
-  document.getElementById("mxGateHome").addEventListener("click", renderIntro);
+  document.getElementById("mxGateHome").addEventListener("click", function () { if (!TICKER_SURPRISE) TICKER_SYMBOL = document.getElementById("mxTickerIn").value; renderIntro(); });
   bindMasterBoardClear(function () { renderMasterGate(); });
 }
 function startMasterRun(src) {
