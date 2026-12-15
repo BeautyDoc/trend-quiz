@@ -155,6 +155,7 @@
       }
       .segbtn.on{ background:var(--accent); color:var(--accent-ink); }
       .segbtn:disabled{ opacity:.4; cursor:default; }
+      .segbtn[hidden]{ display:none; }
       .tier{ font-size:19px; margin-top:8px; }
       .chartid{ font-size:15px; color:var(--muted); font-weight:600; }
       .idwrap{ display:inline-flex; align-items:center; gap:7px; }
@@ -261,7 +262,7 @@ var PRISTINE_HTML = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
    panel quotes it, and screenshots carry it — so a stale copy (an
    old saved file, the Netlify backup, an older shared link) can be
    told apart from the current build at a glance. */
-var QUIZ_VERSION = "v2026.12.14.2";
+var QUIZ_VERSION = "v2026.12.14.3";
 var QUIZ_BUILD_DATE = "December 14, 2026";
 
 /* ---------------- utilities ---------------- */
@@ -5076,6 +5077,7 @@ var app = document.getElementById("app");
 var INCLUDE_GAPS = true;  // start-screen toggle; false = truly gap-free charts
 var CANDLE_STYLE = "easy";     // start-screen toggle: "easy" | "realistic" | "line"
 var STYLE_PICK = "easy";       // the style the reader picked — the three above, "expert" or "master".
+var GEN_STYLE_PICK = "easy";   // last Easy/Realistic pick; restored by the ticker-mode Candles button and back in Random candles
                                // Expert is a way of playing, not a fourth rendering: its charts
                                // are Candles (Realistic) charts, so while Expert is picked
                                // CANDLE_STYLE stays "realistic" (see setCandleStyle) and a
@@ -5134,13 +5136,18 @@ function bindDownloads() {
 
 function setCandleStyle(s) {
   STYLE_PICK = s;
+  if (s === "easy" || s === "realistic") GEN_STYLE_PICK = s;
   CANDLE_STYLE = (s === "expert" || s === "master") ? "realistic" : s;
   var e = document.getElementById("styleEasy"), r = document.getElementById("styleReal"),
       l = document.getElementById("styleLine"), x = document.getElementById("styleExpert"),
-      m = document.getElementById("styleMaster");
+      m = document.getElementById("styleMaster"), c = document.getElementById("styleCandles");
   if (e) e.classList.toggle("on", s === "easy");
   if (r) r.classList.toggle("on", s === "realistic");
   if (l) l.classList.toggle("on", s === "line");
+  /* Ticker mode's Candles button is the way back from Line: it stands
+     for whichever Easy/Realistic pick is underneath (real candles are
+     shown as-is either way). */
+  if (c) c.classList.toggle("on", s === "easy" || s === "realistic");
   if (x) x.classList.toggle("on", s === "expert");
   if (m) m.classList.toggle("on", s === "master");
   /* The start button's job changes with the pick: a set of 10 in the
@@ -5588,13 +5595,14 @@ function renderIntro() {
     '<p class="err" id="tickerErr" hidden></p></div>' +
     '<div class="styleopt"><span class="styleopt-label">Chart style</span>' +
     '<span class="segctl" role="group" aria-label="Chart style">' +
+    '<button type="button" class="segbtn' + ((STYLE_PICK === "easy" || STYLE_PICK === "realistic") ? " on" : "") + '" id="styleCandles"' + (DATA_MODE === "ticker" ? "" : " hidden") + '>Candles</button>' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "line" ? " on" : "") + '" id="styleLine">Line</button>' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "easy" ? " on" : "") + '" id="styleEasy"' + (DATA_MODE === "ticker" ? " disabled" : "") + '>Candles (Easy)</button>' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "realistic" ? " on" : "") + '" id="styleReal"' + (DATA_MODE === "ticker" ? " disabled" : "") + '>Candles (Realistic)</button>' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "expert" ? " on" : "") + '" id="styleExpert">Expert</button>' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "master" ? " on" : "") + '" id="styleMaster">Master</button>' +
     "</span></div>" +
-    '<p class="small" id="styleRealNote"' + (DATA_MODE === "ticker" ? "" : " hidden") + '>Candles (Easy) and Candles (Realistic) only shape generated candles, so they are greyed out for a real ticker — real candles are shown as-is. Line still applies.</p>' +
+    '<p class="small" id="styleRealNote"' + (DATA_MODE === "ticker" ? "" : " hidden") + '>Candles (Easy) and Candles (Realistic) only shape generated candles, so they are greyed out for a real ticker — real candles are shown as-is — use Candles or Line above.</p>' +
     '<p class="small">Line: a single line through the closes — no candles, no wicks — the way the Trade Phantoms mini-lesson teaches trend. In Line view the chart is judged on closes only and gaps are not considered, so the Include gaps option above does not apply while Line is selected. Candles (Easy): uniform candles — all green in an up-move, all red in a down-move. Candles (Realistic): body sizes vary and trends include counter-trend candles (some red in an up-move, some green in a down-move), like real price action — and under rule 1 each of those counter-trend candles, however small, is a segment of its own. Expert: the speed game, played on Candles (Realistic) charts — a clock starts when you tap Start, and the challenge is 10 correct answers in a row; one wrong answer ends the run. Master: the endless game, also on Candles (Realistic) charts — how many in a row can you get with no mistakes, when every chart gives you only one minute to decide? Ranks along the way start at Master (10 in a row), then Ninja, Turbo Charged, Grand Imperial Poobah and Trend Whisperer, then Phantom — and, at 50 in a row, Mr. Black.</p>' +
     '<label class="gapopt"><input type="checkbox" id="gapMarkChk"' + (SHOW_GAP_MARKERS ? " checked" : "") + '> Show gap markers</label>' +
     '<p class="small">Gap markers draw each gap the way your instructor does — as a plain candle body with no wicks, sitting between the two candles — so the gap stands out as its own mark. Turn it off and a gap shows only as open space between the candles.</p>' +
@@ -5615,6 +5623,7 @@ function renderIntro() {
   document.getElementById("styleEasy").addEventListener("click", function () { setCandleStyle("easy"); });
   document.getElementById("styleReal").addEventListener("click", function () { setCandleStyle("realistic"); });
   document.getElementById("styleLine").addEventListener("click", function () { setCandleStyle("line"); });
+  document.getElementById("styleCandles").addEventListener("click", function () { setCandleStyle(GEN_STYLE_PICK); });
   document.getElementById("styleExpert").addEventListener("click", function () { setCandleStyle("expert"); });
   document.getElementById("styleMaster").addEventListener("click", function () { setCandleStyle("master"); });
   var gmChk = document.getElementById("gapMarkChk");
@@ -5630,6 +5639,7 @@ function renderIntro() {
        still applies to real data and stays available. */
     document.getElementById("styleEasy").disabled = m === "ticker";
     document.getElementById("styleReal").disabled = m === "ticker";
+    document.getElementById("styleCandles").hidden = m !== "ticker";
     document.getElementById("styleRealNote").hidden = m !== "ticker";
   }
   function setTickerWindow(w) {
