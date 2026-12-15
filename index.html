@@ -5861,12 +5861,7 @@ function showFeedback(pick, isReview) {
       : correct ? "Correct — " + stateName(ans) + "." : "Not quite — the answer is " + stateName(ans) + ".") +
     "</p>" +
     '<p class="explain">' + esc(q.result.explanation) + "</p>" +
-    (q.tickerInfo
-      ? '<p class="ticker-reveal">That was ' + esc(q.tickerInfo.symbol) + " · " +
-        esc(q.tickerInfo.tfLabel) + " · " + esc(q.tickerInfo.from) + " – " +
-        esc(q.tickerInfo.to) + "</p>" +
-        '<p class="small">Educational only — not trading advice. Do your own research.</p>'
-      : "") +
+    tickerRevealHtml(q) +
     '<div class="row">' +
     '<button class="btn" id="bdBtn">Segment Summary</button>' +
     '<button class="btn" id="stBtn">Control-point replay</button>' +
