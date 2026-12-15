@@ -221,6 +221,10 @@
       }
       .txtin:focus{ outline:none; border-color:var(--accent); }
       .err{ color:var(--red); font-size:15px; margin-top:8px; }
+      .tickerpanel{ margin-top:12px; padding:12px; background:var(--soft);
+        border:1px solid var(--line); border-radius:8px; }
+      .tickerpanel[hidden]{ display:none; }
+      .ticker-reveal{ font-weight:700; margin:8px 0 0; }
       .rules-overlay{
         position:fixed; inset:0; z-index:50; overflow-y:auto; padding:24px 12px;
         background:rgba(0,0,0,.48); display:flex; align-items:flex-start; justify-content:center;
@@ -256,8 +260,8 @@ var PRISTINE_HTML = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
    panel quotes it, and screenshots carry it — so a stale copy (an
    old saved file, the Netlify backup, an older shared link) can be
    told apart from the current build at a glance. */
-var QUIZ_VERSION = "v2026.11.01.5";
-var QUIZ_BUILD_DATE = "November 1, 2026";
+var QUIZ_VERSION = "v2026.12.14.1";
+var QUIZ_BUILD_DATE = "December 14, 2026";
 
 /* ---------------- utilities ---------------- */
 /* Every random draw in chart generation goes through RNG(), which is
@@ -4094,6 +4098,310 @@ function genQuestionRun(target) {
   chart.result = res;
   return chart;
 }
+
+/* ---------------- real ticker mode ----------------
+   Real candles from the zone-relay worker (Polygon aggregates behind
+   it; no key in the page). A random window of the series is read by
+   exactly the same discipline as a generated chart: segments are
+   maximal runs of same-direction bodies (a single counter-candle is
+   a segment of its own), swings are body extremes read over a run
+   plus the following run, with the same same-type continuation
+   merge. The rules engine then grades it unchanged. The ticker and
+   dates ride along on chart.tickerInfo but are only shown with the
+   verdict, so the chart is read on its candles, not on an opinion
+   of the company. */
+var TICKER_RELAY = "https://zone-relay.michaeljosephsinclair.workers.dev";
+var TICKER_LIST = ["AAPL","NVDA","MSFT","AMZN","META","GOOGL","SPY","QQQ",
+  "TSLA","AMD","BAC","XOM","JPM","WMT","NFLX","AVGO","COST","UNH","HD","PG"];
+var TF_LABELS = { "1mo": "Monthly", "1wk": "Weekly", "1d": "Daily" };
+function cleanTicker(text) {
+  var t = String(text == null ? "" : text).trim().toUpperCase();
+  return /^[A-Z][A-Z0-9.\-]{0,9}$/.test(t) ? t : null;
+}
+function parseRelayCandles(json) {
+  var rows = (json && json.results) || [];
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r || !isFinite(r.o) || !isFinite(r.h) || !isFinite(r.l) || !isFinite(r.c)) continue;
+    out.push({ o: +r.o, h: +r.h, l: +r.l, c: +r.c, t: +r.t || 0 });
+  }
+  out.sort(function (a, b) { return a.t - b.t; });
+  return out;
+}
+/* Window size matches the generated charts (24-40 candles) where the
+   series allows; monthly history is only ~25 candles, so monthly
+   windows are shorter and can repeat sooner. */
+function tickerWindowSize(tf, available) {
+  var want = tf === "1mo" ? 20 : 32;
+  return Math.min(want, available);
+}
+function pickWindow(candles, size, rng) {
+  rng = rng || Math.random;
+  if (candles.length <= size) return candles.slice();
+  var start = Math.floor(rng() * (candles.length - size + 1));
+  return candles.slice(start, start + size);
+}
+function buildRealChart(candles) {
+  var segRanges = [], dirs = [], cur = null, i, sgn;
+  for (i = 0; i < candles.length; i++) {
+    sgn = Math.sign(candles[i].c - candles[i].o);
+    if (!cur) { cur = { from: i, to: i, dir: sgn }; segRanges.push(cur); continue; }
+    if (sgn !== 0 && cur.dir !== 0 && sgn !== cur.dir) {
+      cur = { from: i, to: i, dir: sgn }; segRanges.push(cur);
+    } else { cur.to = i; if (cur.dir === 0) cur.dir = sgn; }
+  }
+  segRanges.forEach(function (r) { if (!r.dir) r.dir = 1; dirs.push(r.dir); });
+  function bodyExtreme(from, to, type) {
+    var best = null, bestIdx = from, j, v;
+    for (j = from; j <= to; j++) {
+      v = type === "high" ? Math.max(candles[j].o, candles[j].c)
+                          : Math.min(candles[j].o, candles[j].c);
+      if (best === null || (type === "high" ? v > best : v < best)) { best = v; bestIdx = j; }
+    }
+    return { idx: bestIdx, price: best };
+  }
+  var initialSwing = {
+    idx: 0, price: candles[0].o,
+    type: dirs[0] > 0 ? "low" : "high", seg: -1, gap: false
+  };
+  var ix0 = bodyExtreme(segRanges[0].from, segRanges[0].to, initialSwing.type);
+  initialSwing.idx = ix0.idx; initialSwing.price = ix0.price;
+  var swingEvents = [], lastSwing = initialSwing;
+  segRanges.forEach(function (range, xi) {
+    var type = dirs[xi] > 0 ? "high" : "low";
+    var endTo = xi + 1 < segRanges.length ? segRanges[xi + 1].to : range.to;
+    var ex = bodyExtreme(range.from, endTo, type);
+    var ev = { idx: ex.idx, price: ex.price, type: type, seg: xi, gap: false };
+    if (lastSwing && lastSwing.type === type) {
+      var moreExtreme = type === "high" ? ev.price >= lastSwing.price
+                                        : ev.price <= lastSwing.price;
+      if (moreExtreme) { lastSwing.price = ev.price; lastSwing.idx = ev.idx; lastSwing.seg = xi; }
+    } else { swingEvents.push(ev); lastSwing = ev; }
+  });
+  var chart = { candles: candles, segRanges: segRanges,
+                swingEvents: swingEvents, initialSwing: initialSwing, kind: "real" };
+  /* The closes-only Line reading of the same window, built through
+     the shared line builder with a one-segment stand-in recipe. */
+  var lc = buildLineView({ start: candles[0].o,
+    segs: [{ len: candles.length, dir: dirs[0] }] }, candles);
+  lc.kind = "real";
+  chart.resultLine = analyze(lc, true);
+  chart.result = CANDLE_STYLE === "line" ? chart.resultLine : analyze(chart);
+  return chart;
+}
+function fmtCandleDate(t) {
+  if (!t) return "";
+  var d = new Date(t);
+  var months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  return months[d.getUTCMonth()] + " " + d.getUTCDate() + ", " + d.getUTCFullYear();
+}
+var TICKER_CACHE = {};
+function fetchTickerSeries(symbol, tf) {
+  var key = symbol + "|" + tf;
+  if (TICKER_CACHE[key]) return Promise.resolve(TICKER_CACHE[key]);
+  var url = TICKER_RELAY + "/?symbol=" + encodeURIComponent(symbol) +
+            "&tf=" + encodeURIComponent(tf);
+  return fetch(url).then(function (resp) {
+    if (!resp.ok) throw new Error("relay HTTP " + resp.status);
+    return resp.json();
+  }).then(function (json) {
+    if (json && json.status === "ERROR") {
+      throw new Error(/maximum requests/i.test(json.error || "")
+        ? "The data service is rate-limited right now (a few requests a " +
+          "minute) — wait a minute and try again."
+        : "The data service returned an error for that ticker.");
+    }
+    var series = parseRelayCandles(json);
+    if (series.length) TICKER_CACHE[key] = series;
+    return series;
+  });
+}
+function makeTickerQuestion(symbol, tf, series) {
+  var size = tickerWindowSize(tf, series.length);
+  var win = pickWindow(series, size);
+  var chart = buildRealChart(win);
+  chart.chartId = null;
+  chart.tickerInfo = {
+    symbol: symbol, tf: tf, tfLabel: TF_LABELS[tf] || tf,
+    from: fmtCandleDate(win[0].t), to: fmtCandleDate(win[win.length - 1].t)
+  };
+  return chart;
+}
+/* Builds a set of 10 real charts. A named ticker is fetched once and
+   windowed ten ways; Surprise me draws a fresh ticker per chart.
+   Any failure rejects with a reader-facing message and no quiz
+   starts — the start screen stays exactly as it was. */
+function startTickerSet(symbol) {
+  var err = document.getElementById("tickerErr");
+  var startBtn = document.getElementById("start");
+  function fail(msg) {
+    if (err) { err.textContent = msg; err.hidden = false; }
+    if (startBtn) { startBtn.disabled = false; startBtn.textContent = "Start a set of 10"; }
+  }
+  if (err) err.hidden = true;
+  if (startBtn) { startBtn.disabled = true; startBtn.textContent = "Fetching real candles…"; }
+  /* Surprise me draws ONE random ticker for the set: the upstream
+     data plan allows only a few requests a minute, so ten parallel
+     ticker fetches would rate-limit. One fetch, ten windows. */
+  if (TICKER_SURPRISE && !symbol) {
+    symbol = TICKER_LIST[Math.floor(Math.random() * TICKER_LIST.length)];
+  }
+  var jobs = [fetchTickerSeries(symbol, TICKER_TF).then(function (series) {
+    if (!series.length) {
+      throw new Error("No candles came back for \u201c" + symbol +
+        "\u201d \u2014 check the ticker symbol and try again.");
+    }
+    if (series.length < 12) {
+      throw new Error("Only " + series.length + " " +
+        (TF_LABELS[TICKER_TF] || "").toLowerCase() + " candles came back for \u201c" +
+        symbol + "\u201d \u2014 not enough to read a trend. Try Daily, or another ticker.");
+    }
+    var qs = [];
+    for (var i = 0; i < 10; i++) qs.push(makeTickerQuestion(symbol, TICKER_TF, series));
+    return qs;
+  })];
+  Promise.all(jobs).then(function (parts) {
+    var questions = [];
+    parts.forEach(function (part) {
+      if (Array.isArray(part)) questions = questions.concat(part);
+      else questions.push(part);
+    });
+    quiz = { questions: questions, idx: 0,
+             answers: questions.map(function () { return null; }), mode: "ticker" };
+    renderQuestion();
+  }).catch(function (e) {
+    var msg = e && e.message ? e.message : "";
+    if (/No candles|not enough|rate-limited|returned an error/.test(msg)) fail(msg);
+    else fail("Couldn't fetch real candles just now — the data relay may be " +
+              "unreachable. Check your connection and try again, or switch " +
+              "back to Random candles.");
+  });
+}
+
+
+/* Expert/Master chart source: the same three-way choice, shown on
+   the gate itself so it is never buried — Random candles, Random
+   ticker (one high-volume name drawn per run), or Choose ticker —
+   with the timeframe selector. A ticker run fetches ONCE, before
+   the clock starts, and windows that series into a queue; the
+   upstream data plan's few-requests-a-minute limit is why a run
+   never fetches per chart. */
+function tickerGateHtml(prefix) {
+  var mode = DATA_MODE !== "ticker" ? "random" : (TICKER_SURPRISE ? "surprise" : "choose");
+  function seg(id, label, on) {
+    return '<button type="button" class="segbtn' + (on ? " on" : "") +
+      '" id="' + prefix + id + '">' + label + "</button>";
+  }
+  return '<div class="styleopt"><span class="styleopt-label">Charts</span>' +
+    '<span class="segctl" role="group" aria-label="Chart source">' +
+    seg("SrcRandom", "Random candles", mode === "random") +
+    seg("SrcSurprise", "Random ticker", mode === "surprise") +
+    seg("SrcChoose", "Choose ticker", mode === "choose") +
+    "</span></div>" +
+    '<div class="tickerpanel" id="' + prefix + 'TickerPanel"' +
+    (mode === "random" ? " hidden" : "") + ">" +
+    '<div class="replayrow" id="' + prefix + 'TickerRow"' +
+    (mode === "choose" ? "" : " hidden") + '>' +
+    '<input class="txtin" id="' + prefix + 'TickerIn" type="text" placeholder="Ticker, e.g. AAPL" ' +
+    'autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Ticker symbol"></div>' +
+    '<div class="styleopt"><span class="styleopt-label">Timeframe</span>' +
+    '<span class="segctl" role="group" aria-label="Timeframe">' +
+    seg("TfMonthly", "Monthly", TICKER_TF === "1mo") +
+    seg("TfWeekly", "Weekly", TICKER_TF === "1wk") +
+    seg("TfDaily", "Daily", TICKER_TF === "1d") +
+    "</span></div>" +
+    '<p class="small">Real charts, each a random window of the ticker\'s history; ' +
+    "the ticker and dates stay hidden until you\'ve answered. " +
+    "<strong>Educational only — not trading advice. Do your own research.</strong></p>" +
+    '<p class="err" id="' + prefix + 'TickerErr" hidden></p></div>';
+}
+function bindTickerGate(prefix) {
+  function setMode(m) {
+    DATA_MODE = m === "random" ? "random" : "ticker";
+    TICKER_SURPRISE = m === "surprise";
+    document.getElementById(prefix + "SrcRandom").classList.toggle("on", m === "random");
+    document.getElementById(prefix + "SrcSurprise").classList.toggle("on", m === "surprise");
+    document.getElementById(prefix + "SrcChoose").classList.toggle("on", m === "choose");
+    document.getElementById(prefix + "TickerPanel").hidden = m === "random";
+    document.getElementById(prefix + "TickerRow").hidden = m !== "choose";
+  }
+  document.getElementById(prefix + "SrcRandom").addEventListener("click", function () { setMode("random"); });
+  document.getElementById(prefix + "SrcSurprise").addEventListener("click", function () { setMode("surprise"); });
+  document.getElementById(prefix + "SrcChoose").addEventListener("click", function () { setMode("choose"); });
+  function setTf(tf) {
+    TICKER_TF = tf;
+    document.getElementById(prefix + "TfMonthly").classList.toggle("on", tf === "1mo");
+    document.getElementById(prefix + "TfWeekly").classList.toggle("on", tf === "1wk");
+    document.getElementById(prefix + "TfDaily").classList.toggle("on", tf === "1d");
+  }
+  document.getElementById(prefix + "TfMonthly").addEventListener("click", function () { setTf("1mo"); });
+  document.getElementById(prefix + "TfWeekly").addEventListener("click", function () { setTf("1wk"); });
+  document.getElementById(prefix + "TfDaily").addEventListener("click", function () { setTf("1d"); });
+}
+/* Resolves the gate's chart source. Random resolves to null (the
+   generated charts); a ticker resolves to {symbol, series} after
+   one fetch, or rejects with a reader-facing message. */
+function resolveGateSource(prefix) {
+  if (DATA_MODE !== "ticker") return Promise.resolve(null);
+  var symbol;
+  if (TICKER_SURPRISE) {
+    symbol = TICKER_LIST[Math.floor(Math.random() * TICKER_LIST.length)];
+  } else {
+    symbol = cleanTicker(document.getElementById(prefix + "TickerIn").value);
+    if (!symbol) {
+      return Promise.reject(new Error(
+        "Type a ticker symbol like AAPL — or pick Random ticker."));
+    }
+  }
+  return fetchTickerSeries(symbol, TICKER_TF).then(function (series) {
+    if (!series.length) {
+      throw new Error("No candles came back for \\u201c" + symbol +
+        "\\u201d — check the ticker symbol and try again.");
+    }
+    if (series.length < 12) {
+      throw new Error("Only " + series.length + " candles came back for \\u201c" +
+        symbol + "\\u201d — not enough to read a trend. Try Daily, or another ticker.");
+    }
+    return { symbol: symbol, series: series };
+  });
+}
+function tickerQueue(src, count) {
+  if (!src) return null;
+  var qs = [];
+  for (var i = 0; i < count; i++) qs.push(makeTickerQuestion(src.symbol, TICKER_TF, src.series));
+  return qs;
+}
+function nextRunChart(run) {
+  if (run && run.queue && run.queue.length) return run.queue.shift();
+  if (run && run.src) {  // endless run outran its queue: re-window the same series
+    run.queue = tickerQueue(run.src, 40);
+    return run.queue.shift();
+  }
+  return genExpertChart();
+}
+function tickerRevealHtml(q) {
+  return q.tickerInfo
+    ? '<p class="ticker-reveal">That was ' + esc(q.tickerInfo.symbol) + " · " +
+      esc(q.tickerInfo.tfLabel) + " · " + esc(q.tickerInfo.from) + " – " +
+      esc(q.tickerInfo.to) + "</p>" +
+      '<p class="small">Educational only — not trading advice. Do your own research.</p>'
+    : "";
+}
+function gateFail(prefix, startId, e) {
+  var err = document.getElementById(prefix + "TickerErr");
+  var msg = e && e.message ? e.message : "";
+  if (err) {
+    err.textContent = /No candles|not enough|rate-limited|returned an error|Type a ticker/.test(msg)
+      ? msg
+      : "Couldn't fetch real candles just now — the data relay may be " +
+        "unreachable. Check your connection and try again, or pick Random candles.";
+    err.hidden = false;
+  }
+  var btn = document.getElementById(startId);
+  if (btn) { btn.disabled = false; btn.textContent = "Start"; }
+}
+
 /* ---------------- chart rendering ---------------- */
 var C_UP = "#1d9e57", C_DN = "#d43a2f", C_BLUE = "#2456c8", C_ORANGE = "#e8762d", C_GREY = "#9aa0a8";
 /* Plot geometry of every rendered chart, keyed by the id chartSVG stamps
@@ -4736,6 +5044,9 @@ var STYLE_PICK = "easy";       // the style the reader picked — the three abov
                                // chart ID minted in a run decodes as the Realistic chart it is.
 var SHOW_GAP_MARKERS = true;   // start-screen toggle: draw the wickless gap candles
 var quiz = null;       // {questions, idx, answers, mode}
+var DATA_MODE = "random";   // "random" generated candles | "ticker" real market candles
+var TICKER_TF = "1d";       // relay timeframe: "1mo" | "1wk" | "1d"
+var TICKER_SURPRISE = false; // true: a fresh random ticker for every chart in the set
 var ex = null;         // Expert run state {phase, streak, t0, timer, nextTimer, lock, chart, result}
 var mx = null;         // Master run state {phase, streak, t0, deadline, timer, nextTimer, lock, chart, result}
 var bd = null;         // Segment Summary state {step}
@@ -5163,6 +5474,7 @@ function saveHistory() {
 }
 function rememberChart(id) {
   if (!id) return;
+  if (!id) return;
   var h = loadHistory().filter(function (e) { return e.id !== id; });
   h.unshift({ id: id, t: Date.now() });
   chartHistory = h.slice(0, 20);
@@ -5213,6 +5525,23 @@ function renderIntro() {
     RULES_LIST_HTML +
     '<label class="gapopt' + (CANDLE_STYLE === "line" ? " off" : "") + '" id="gapOptLabel"><input type="checkbox" id="gapChk"' + (INCLUDE_GAPS ? " checked" : "") + (CANDLE_STYLE === "line" ? " disabled" : "") + '> Include gaps in charts</label>' +
     '<p class="small' + (CANDLE_STYLE === "line" ? " off" : "") + '" id="gapOptHelp">With gaps on, some charts include gaps: one that jumps past the far control point breaks the trend (rule 3), one against the trend that stops short of it is a retracement that moves the control point to the gap price (rule 4), and even a tiny gap against the move, sitting between directional candles, counts as a segment all by itself (rule 1). Uncheck it to train on gap-free charts: no gap retraces and no gaps between candles. (In Line view gaps are never considered, so this option is inactive there.)</p>' +
+    '<div class="styleopt"><span class="styleopt-label">Charts</span>' +
+    '<span class="segctl" role="group" aria-label="Chart source">' +
+    '<button type="button" class="segbtn' + (DATA_MODE === "random" ? " on" : "") + '" id="modeRandom">Random candles</button>' +
+    '<button type="button" class="segbtn' + (DATA_MODE === "ticker" ? " on" : "") + '" id="modeTicker">Real ticker</button>' +
+    "</span></div>" +
+    '<div class="tickerpanel" id="tickerPanel"' + (DATA_MODE === "ticker" ? "" : " hidden") + '>' +
+    '<div class="replayrow"><input class="txtin" id="tickerIn" type="text" placeholder="Ticker, e.g. AAPL" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Ticker symbol">' +
+    '<button class="btn" id="tickerSurprise" type="button">Surprise me</button></div>' +
+    '<div class="styleopt"><span class="styleopt-label">Timeframe</span>' +
+    '<span class="segctl" role="group" aria-label="Timeframe">' +
+    '<button type="button" class="segbtn' + (TICKER_TF === "1mo" ? " on" : "") + '" id="tfMonthly">Monthly</button>' +
+    '<button type="button" class="segbtn' + (TICKER_TF === "1wk" ? " on" : "") + '" id="tfWeekly">Weekly</button>' +
+    '<button type="button" class="segbtn' + (TICKER_TF === "1d" ? " on" : "") + '" id="tfDaily">Daily</button>' +
+    "</span></div>" +
+    '<p class="small">Ten real charts, each a random window of that ticker\'s history. The ticker and dates stay hidden until you\'ve answered — then they\'re revealed with the verdict. Monthly history is short, so monthly windows repeat sooner. Real charts can be genuinely ambiguous; the rules still give the verdict.</p>' +
+    '<p class="small"><strong>Educational only — not trading advice. Do your own research.</strong></p>' +
+    '<p class="err" id="tickerErr" hidden></p></div>' +
     '<div class="styleopt"><span class="styleopt-label">Chart style</span>' +
     '<span class="segctl" role="group" aria-label="Chart style">' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "line" ? " on" : "") + '" id="styleLine">Line</button>' +
@@ -5245,7 +5574,45 @@ function renderIntro() {
   document.getElementById("styleMaster").addEventListener("click", function () { setCandleStyle("master"); });
   var gmChk = document.getElementById("gapMarkChk");
   gmChk.addEventListener("change", function () { SHOW_GAP_MARKERS = gmChk.checked; });
+  function setDataMode(m) {
+    DATA_MODE = m;
+    document.getElementById("modeRandom").classList.toggle("on", m === "random");
+    document.getElementById("modeTicker").classList.toggle("on", m === "ticker");
+    document.getElementById("tickerPanel").hidden = m !== "ticker";
+  }
+  document.getElementById("modeRandom").addEventListener("click", function () { setDataMode("random"); });
+  document.getElementById("modeTicker").addEventListener("click", function () { setDataMode("ticker"); });
+  function setTickerTf(tf) {
+    TICKER_TF = tf;
+    document.getElementById("tfMonthly").classList.toggle("on", tf === "1mo");
+    document.getElementById("tfWeekly").classList.toggle("on", tf === "1wk");
+    document.getElementById("tfDaily").classList.toggle("on", tf === "1d");
+  }
+  document.getElementById("tfMonthly").addEventListener("click", function () { setTickerTf("1mo"); });
+  document.getElementById("tfWeekly").addEventListener("click", function () { setTickerTf("1wk"); });
+  document.getElementById("tfDaily").addEventListener("click", function () { setTickerTf("1d"); });
+  document.getElementById("tickerSurprise").addEventListener("click", function () {
+    TICKER_SURPRISE = true;
+    document.getElementById("tickerIn").value = "";
+    document.getElementById("tickerIn").placeholder = "Surprise me — a random ticker";
+  });
+  document.getElementById("tickerIn").addEventListener("input", function () {
+    TICKER_SURPRISE = false;
+    document.getElementById("tickerIn").placeholder = "Ticker, e.g. AAPL";
+  });
   document.getElementById("start").addEventListener("click", function () {
+    if (DATA_MODE === "ticker" && STYLE_PICK !== "expert" && STYLE_PICK !== "master") {
+      if (TICKER_SURPRISE) { startTickerSet(null); return; }
+      var sym = cleanTicker(document.getElementById("tickerIn").value);
+      if (!sym) {
+        var terr = document.getElementById("tickerErr");
+        terr.textContent = "Type a ticker symbol like AAPL — or tap Surprise me for a random one.";
+        terr.hidden = false;
+        return;
+      }
+      startTickerSet(sym);
+      return;
+    }
     if (STYLE_PICK === "expert") renderExpertGate();
     else if (STYLE_PICK === "master") renderMasterGate();
     else newSet();
@@ -5360,7 +5727,7 @@ function renderQuestion() {
   } else if (replay) {
     head = '<div class="topbar"><span class="prog">Replay — practice round</span>' + idHtml + topHome + "</div>";
   } else {
-    head = '<div class="topbar"><span class="prog">Question ' + (quiz.idx + 1) + " of 10</span>" + idHtml +
+    head = '<div class="topbar"><span class="prog">Question ' + (quiz.idx + 1) + " of " + quiz.questions.length + (quiz.mode === "ticker" ? " · Real chart" : "") + "</span>" + idHtml +
       '<span class="score">Score: ' + scoreSoFar() + "</span>" + topHome + "</div>" +
       '<div class="bar"><div style="width:' + (quiz.idx * 10) + '%"></div></div>';
   }
@@ -5435,6 +5802,12 @@ function showFeedback(pick, isReview) {
       : correct ? "Correct — " + stateName(ans) + "." : "Not quite — the answer is " + stateName(ans) + ".") +
     "</p>" +
     '<p class="explain">' + esc(q.result.explanation) + "</p>" +
+    (q.tickerInfo
+      ? '<p class="ticker-reveal">That was ' + esc(q.tickerInfo.symbol) + " · " +
+        esc(q.tickerInfo.tfLabel) + " · " + esc(q.tickerInfo.from) + " – " +
+        esc(q.tickerInfo.to) + "</p>" +
+        '<p class="small">Educational only — not trading advice. Do your own research.</p>'
+      : "") +
     '<div class="row">' +
     '<button class="btn" id="bdBtn">Segment Summary</button>' +
     '<button class="btn" id="stBtn">Control-point replay</button>' +
@@ -5830,11 +6203,19 @@ function renderExpertGate() {
     (best != null
       ? '<p class="tier">Your best: <strong>' + fmtClock(best) + "</strong> — 10 in a row.</p>"
       : '<p class="tier">No winning run yet. Under a minute for the 10 is the mark to brag about.</p>') +
+    tickerGateHtml("ex") +
     '<div class="row"><button class="btn primary" id="exStart">Start</button>' +
     '<button class="btn" id="exGateHome">Back to start</button></div>' +
     boardHtml() +
     "</div>";
-  document.getElementById("exStart").addEventListener("click", startExpertRun);
+  bindTickerGate("ex");
+  document.getElementById("exStart").addEventListener("click", function () {
+    var btn = document.getElementById("exStart");
+    btn.disabled = true; btn.textContent = "Fetching real candles…";
+    resolveGateSource("ex").then(function (src) {
+      startExpertRun(src);
+    }).catch(function (e) { gateFail("ex", "exStart", e); });
+  });
   document.getElementById("exGateHome").addEventListener("click", renderIntro);
   bindBoardClear(function () { renderExpertGate(); });
 }
@@ -5843,11 +6224,13 @@ function genExpertChart() {
   var targets = ["up", "down", "consolidation"];
   return genQuestion(targets[Math.floor(Math.random() * 3)]);
 }
-function startExpertRun() {
+function startExpertRun(src) {
   endExpertRun();
   CANDLE_STYLE = "realistic";  // Expert charts are Realistic charts; STYLE_PICK stays "expert"
   ex = { phase: "run", streak: 0, t0: performance.now(), timer: null, nextTimer: null,
-         lock: false, chart: genExpertChart(), result: null };
+         lock: false, chart: null, result: null, src: src || null,
+         queue: tickerQueue(src, 12) };
+  ex.chart = nextRunChart(ex);
   ex.timer = setInterval(tickExpertClock, 50);
   renderExpertQuestion();
 }
@@ -5901,16 +6284,16 @@ function exAnswer(pick) {
       if (isBest) { expertBestCache = ms; saveExpertBest(); }
       ex.result = { win: true, streak: 10, ms: ms, t: Date.now(), newBest: isBest, initSaved: null, initSkipped: false };
       document.getElementById("feedback").innerHTML =
-        '<div class="feedback"><p class="verdict ok">Correct — that\u2019s 10 in a row! Time: ' + fmtClock(ms) + "</p></div>";
+        '<div class="feedback"><p class="verdict ok">Correct — that\u2019s 10 in a row! Time: ' + fmtClock(ms) + "</p>" + tickerRevealHtml(q) + "</div>";
       ex.nextTimer = setTimeout(function () { renderExpertResults(); }, 1000);
     } else {
       /* Brief confirmation only — no explanation, no detour: the
          next chart is already on its way. */
       document.getElementById("feedback").innerHTML =
-        '<div class="feedback"><p class="verdict ok">Correct — streak ' + ex.streak + " of 10.</p></div>";
+        '<div class="feedback"><p class="verdict ok">Correct — streak ' + ex.streak + " of 10.</p>" + tickerRevealHtml(q) + "</div>";
       ex.nextTimer = setTimeout(function () {
         if (!ex || ex.phase !== "run") return;
-        ex.chart = genExpertChart();
+        ex.chart = nextRunChart(ex);
         ex.lock = false;
         renderExpertQuestion();
       }, 650);
@@ -5941,6 +6324,7 @@ function renderExpertMiss(pick) {
     '<div class="feedback">' +
     '<p class="verdict no">Not quite — you said ' + stateName(pick) + "; the answer is " + stateName(ans) + ".</p>" +
     '<p class="explain">' + esc(q.result.explanation) + "</p>" +
+    tickerRevealHtml(q) +
     '<p class="explain">That miss ends the run at ' + ex.result.streak + " in a row, with " +
     fmtClock(ex.result.ms) + " on the clock.</p>" +
     '<div class="row"><button class="btn primary" id="exMissBtn">See your result</button></div>' +
@@ -6178,20 +6562,30 @@ function renderMasterGate() {
       ? '<p class="tier">Your best streak: <strong>' + best + " in a row</strong>" +
         (bestRank ? " — " + esc(bestRank.name) : "") + ".</p>"
       : '<p class="tier">No finished run yet. Master — 10 in a row — is the first rank.</p>') +
+    tickerGateHtml("mx") +
     '<div class="row"><button class="btn primary" id="mxStart">Start</button>' +
     '<button class="btn" id="mxGateHome">Back to start</button></div>' +
     masterBoardHtml() +
     "</div>";
-  document.getElementById("mxStart").addEventListener("click", startMasterRun);
+  bindTickerGate("mx");
+  document.getElementById("mxStart").addEventListener("click", function () {
+    var btn = document.getElementById("mxStart");
+    btn.disabled = true; btn.textContent = "Fetching real candles…";
+    resolveGateSource("mx").then(function (src) {
+      startMasterRun(src);
+    }).catch(function (e) { gateFail("mx", "mxStart", e); });
+  });
   document.getElementById("mxGateHome").addEventListener("click", renderIntro);
   bindMasterBoardClear(function () { renderMasterGate(); });
 }
-function startMasterRun() {
+function startMasterRun(src) {
   endMasterRun();
   endExpertRun();
   CANDLE_STYLE = "realistic";  // Master charts are Realistic charts; STYLE_PICK stays "master"
   mx = { phase: "run", streak: 0, t0: performance.now(), deadline: 0, timer: null, nextTimer: null,
-         lock: false, chart: genExpertChart(), result: null };
+         lock: false, chart: null, result: null, src: src || null,
+         queue: tickerQueue(src, 60) };
+  mx.chart = nextRunChart(mx);
   mx.timer = setInterval(tickMasterClock, 50);
   renderMasterQuestion();
 }
@@ -6253,11 +6647,12 @@ function mxAnswer(pick) {
     for (var j = 0; j < MASTER_RANKS.length; j++) if (MASTER_RANKS[j].n === mx.streak) earned = MASTER_RANKS[j];
     document.getElementById("feedback").innerHTML =
       '<div class="feedback"><p class="verdict ok">Correct — ' + mx.streak + " in a row.</p>" +
-      (earned ? '<p class="rankline">Rank earned: ' + esc(earned.name) + "!</p>" : "") + "</div>";
+      (earned ? '<p class="rankline">Rank earned: ' + esc(earned.name) + "!</p>" : "") +
+      tickerRevealHtml(q) + "</div>";
     /* A new rank gets a longer beat so the player actually sees it. */
     mx.nextTimer = setTimeout(function () {
       if (!mx || mx.phase !== "run") return;
-      mx.chart = genExpertChart();
+      mx.chart = nextRunChart(mx);
       mx.lock = false;
       renderMasterQuestion();
     }, earned ? 1400 : 650);
@@ -6300,6 +6695,7 @@ function renderMasterMiss(pick) {
     '<div class="feedback">' +
     head +
     '<p class="explain">' + esc(q.result.explanation) + "</p>" +
+    tickerRevealHtml(q) +
     '<p class="explain">That ends the run at ' + mx.result.streak + " in a row" +
     (rk ? ", rank " + esc(rk.name) : "") + ", with " + fmtClock(mx.result.ms) + " on the clock.</p>" +
     '<div class="row"><button class="btn primary" id="mxMissBtn">See your result</button></div>' +
@@ -6401,14 +6797,16 @@ function renderResults() {
   var items = quiz.answers.map(function (a, i) {
     var q = quiz.questions[i];
     var ans = q.result.answer;
-    return "<li><span class=\"what\"><strong>Question " + (i + 1) + "</strong> — ended in " +
+    return "<li><span class=\"what\"><strong>Question " + (i + 1) + "</strong>" +
+      (q.tickerInfo ? " (" + esc(q.tickerInfo.symbol) + " " + esc(q.tickerInfo.tfLabel) + ")" : "") +
+      " — ended in " +
       (ans === "consolidation" ? "consolidation" : statePhrase(ans)) +
       ".<br><span class=\"small\">You said: " + (a ? stateName(a.pick) : "—") + "</span></span>" +
       '<span class="mark ' + (a && a.correct ? "ok" : "no") + '">' + (a && a.correct ? "✓ Correct" : "✗ Missed") + "</span>" +
       '<button class="btn" data-review="' + i + '">Review</button></li>';
   }).join("");
   app.innerHTML =
-    "<h1>Your score: " + score + " / 10</h1>" +
+    "<h1>Your score: " + score + " / " + quiz.questions.length + "</h1>" +
     '<p class="tier">' + esc(tierMessage(score)) + "</p>" +
     '<div class="card"><h2>Review the set</h2><ul class="review-list">' + items + "</ul>" +
     '<div class="row"><button class="btn primary" id="newset">New set — 10 fresh charts</button>' +
@@ -6416,13 +6814,17 @@ function renderResults() {
     '<button class="btn" data-rules>Rules</button>' +
     '<button class="btn" data-about>About</button>' +
     '<a class="btn" data-dl download="trend-quiz.html">Download a standalone copy</a></div></div>';
-  document.getElementById("newset").addEventListener("click", newSet);
+  document.getElementById("newset").addEventListener("click", function () {
+    if (quiz && (quiz.mode === "ticker" || quiz.wasTicker)) renderIntro();
+    else newSet();
+  });
   document.getElementById("mainscreen").addEventListener("click", renderIntro);
   bindRulesButtons();
   bindAboutButtons();
   var rb = app.querySelectorAll("[data-review]");
   for (var i = 0; i < rb.length; i++) {
     rb[i].addEventListener("click", function () {
+      quiz.wasTicker = quiz.mode === "ticker" || quiz.wasTicker;
       quiz.mode = "review";
       quiz.idx = parseInt(this.getAttribute("data-review"), 10);
       renderQuestion();
