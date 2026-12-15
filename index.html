@@ -154,6 +154,7 @@
         padding:10px 18px; font-size:16px; font-weight:700; cursor:pointer; min-height:44px;
       }
       .segbtn.on{ background:var(--accent); color:var(--accent-ink); }
+      .segbtn:disabled{ opacity:.4; cursor:default; }
       .tier{ font-size:19px; margin-top:8px; }
       .chartid{ font-size:15px; color:var(--muted); font-weight:600; }
       .idwrap{ display:inline-flex; align-items:center; gap:7px; }
@@ -260,7 +261,7 @@ var PRISTINE_HTML = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
    panel quotes it, and screenshots carry it — so a stale copy (an
    old saved file, the Netlify backup, an older shared link) can be
    told apart from the current build at a glance. */
-var QUIZ_VERSION = "v2026.12.14.1";
+var QUIZ_VERSION = "v2026.12.14.2";
 var QUIZ_BUILD_DATE = "December 14, 2026";
 
 /* ---------------- utilities ---------------- */
@@ -4142,6 +4143,15 @@ function pickWindow(candles, size, rng) {
   var start = Math.floor(rng() * (candles.length - size + 1));
   return candles.slice(start, start + size);
 }
+/* Latest window: ends at the most recent candle, stepped back by
+   `back` candles for successive charts in a set (see
+   makeTickerQuestions). Returns null when the step runs off the
+   start of the series. */
+function latestWindow(candles, size, back) {
+  var end = candles.length - (back || 0);
+  if (end < size) return null;
+  return candles.slice(end - size, end);
+}
 function buildRealChart(candles) {
   var segRanges = [], dirs = [], cur = null, i, sgn;
   for (i = 0; i < candles.length; i++) {
@@ -4217,16 +4227,35 @@ function fetchTickerSeries(symbol, tf) {
     return series;
   });
 }
-function makeTickerQuestion(symbol, tf, series) {
+function makeTickerQuestion(symbol, tf, series, win) {
   var size = tickerWindowSize(tf, series.length);
-  var win = pickWindow(series, size);
+  if (!win) win = pickWindow(series, size);
   var chart = buildRealChart(win);
   chart.chartId = null;
   chart.tickerInfo = {
     symbol: symbol, tf: tf, tfLabel: TF_LABELS[tf] || tf,
-    from: fmtCandleDate(win[0].t), to: fmtCandleDate(win[win.length - 1].t)
+    from: fmtCandleDate(win[0].t), to: fmtCandleDate(win[win.length - 1].t),
+    latest: win[win.length - 1].t === series[series.length - 1].t
   };
   return chart;
+}
+/* Builds `count` real charts from one fetched series. Random mode
+   windows the history at random. Latest mode starts with the most
+   recent window — the current price action, for reading a position
+   you hold — then steps each following window back by a quarter of
+   a window, so a set walks back through recent history instead of
+   repeating the same chart; when the steps run off the start of a
+   short series (monthly, endless Master queues) the remaining
+   charts fall back to random windows. */
+function makeTickerQuestions(symbol, tf, series, count) {
+  var size = tickerWindowSize(tf, series.length);
+  var step = Math.max(1, Math.floor(size / 4));
+  var qs = [];
+  for (var i = 0; i < count; i++) {
+    var win = TICKER_WINDOW === "latest" ? latestWindow(series, size, i * step) : null;
+    qs.push(makeTickerQuestion(symbol, tf, series, win));
+  }
+  return qs;
 }
 /* Builds a set of 10 real charts. A named ticker is fetched once and
    windowed ten ways; Surprise me draws a fresh ticker per chart.
@@ -4257,9 +4286,7 @@ function startTickerSet(symbol) {
         (TF_LABELS[TICKER_TF] || "").toLowerCase() + " candles came back for \u201c" +
         symbol + "\u201d \u2014 not enough to read a trend. Try Daily, or another ticker.");
     }
-    var qs = [];
-    for (var i = 0; i < 10; i++) qs.push(makeTickerQuestion(symbol, TICKER_TF, series));
-    return qs;
+    return makeTickerQuestions(symbol, TICKER_TF, series, 10);
   })];
   Promise.all(jobs).then(function (parts) {
     var questions = [];
@@ -4311,8 +4338,14 @@ function tickerGateHtml(prefix) {
     seg("TfWeekly", "Weekly", TICKER_TF === "1wk") +
     seg("TfDaily", "Daily", TICKER_TF === "1d") +
     "</span></div>" +
-    '<p class="small">Real charts, each a random window of the ticker\'s history; ' +
-    "the ticker and dates stay hidden until you\'ve answered. " +
+    '<div class="styleopt"><span class="styleopt-label">Window</span>' +
+    '<span class="segctl" role="group" aria-label="Window">' +
+    seg("WinRandom", "Random window", TICKER_WINDOW === "random") +
+    seg("WinLatest", "Latest", TICKER_WINDOW === "latest") +
+    "</span></div>" +
+    '<p class="small">Real charts: a random window of the ticker\'s history, or ' +
+    "Latest — the most recent candles first, then stepping back through recent " +
+    "history. The ticker and dates stay hidden until you\'ve answered. " +
     "<strong>Educational only — not trading advice. Do your own research.</strong></p>" +
     '<p class="err" id="' + prefix + 'TickerErr" hidden></p></div>';
 }
@@ -4338,6 +4371,13 @@ function bindTickerGate(prefix) {
   document.getElementById(prefix + "TfMonthly").addEventListener("click", function () { setTf("1mo"); });
   document.getElementById(prefix + "TfWeekly").addEventListener("click", function () { setTf("1wk"); });
   document.getElementById(prefix + "TfDaily").addEventListener("click", function () { setTf("1d"); });
+  function setWin(w) {
+    TICKER_WINDOW = w;
+    document.getElementById(prefix + "WinRandom").classList.toggle("on", w === "random");
+    document.getElementById(prefix + "WinLatest").classList.toggle("on", w === "latest");
+  }
+  document.getElementById(prefix + "WinRandom").addEventListener("click", function () { setWin("random"); });
+  document.getElementById(prefix + "WinLatest").addEventListener("click", function () { setWin("latest"); });
 }
 /* Resolves the gate's chart source. Random resolves to null (the
    generated charts); a ticker resolves to {symbol, series} after
@@ -4368,9 +4408,7 @@ function resolveGateSource(prefix) {
 }
 function tickerQueue(src, count) {
   if (!src) return null;
-  var qs = [];
-  for (var i = 0; i < count; i++) qs.push(makeTickerQuestion(src.symbol, TICKER_TF, src.series));
-  return qs;
+  return makeTickerQuestions(src.symbol, TICKER_TF, src.series, count);
 }
 function nextRunChart(run) {
   if (run && run.queue && run.queue.length) return run.queue.shift();
@@ -4384,7 +4422,7 @@ function tickerRevealHtml(q) {
   return q.tickerInfo
     ? '<p class="ticker-reveal">That was ' + esc(q.tickerInfo.symbol) + " · " +
       esc(q.tickerInfo.tfLabel) + " · " + esc(q.tickerInfo.from) + " – " +
-      esc(q.tickerInfo.to) + "</p>" +
+      esc(q.tickerInfo.to) + (q.tickerInfo.latest ? " · latest candles" : "") + "</p>" +
       '<p class="small">Educational only — not trading advice. Do your own research.</p>'
     : "";
 }
@@ -5046,7 +5084,8 @@ var SHOW_GAP_MARKERS = true;   // start-screen toggle: draw the wickless gap can
 var quiz = null;       // {questions, idx, answers, mode}
 var DATA_MODE = "random";   // "random" generated candles | "ticker" real market candles
 var TICKER_TF = "1d";       // relay timeframe: "1mo" | "1wk" | "1d"
-var TICKER_SURPRISE = false; // true: a fresh random ticker for every chart in the set
+var TICKER_SURPRISE = false; // true: Surprise me — one random ticker drawn per set/run
+var TICKER_WINDOW = "random"; // "random" historical window | "latest" most recent candles
 var ex = null;         // Expert run state {phase, streak, t0, timer, nextTimer, lock, chart, result}
 var mx = null;         // Master run state {phase, streak, t0, deadline, timer, nextTimer, lock, chart, result}
 var bd = null;         // Segment Summary state {step}
@@ -5539,17 +5578,23 @@ function renderIntro() {
     '<button type="button" class="segbtn' + (TICKER_TF === "1wk" ? " on" : "") + '" id="tfWeekly">Weekly</button>' +
     '<button type="button" class="segbtn' + (TICKER_TF === "1d" ? " on" : "") + '" id="tfDaily">Daily</button>' +
     "</span></div>" +
-    '<p class="small">Ten real charts, each a random window of that ticker\'s history. The ticker and dates stay hidden until you\'ve answered — then they\'re revealed with the verdict. Monthly history is short, so monthly windows repeat sooner. Real charts can be genuinely ambiguous; the rules still give the verdict.</p>' +
+    '<div class="styleopt"><span class="styleopt-label">Window</span>' +
+    '<span class="segctl" role="group" aria-label="Window">' +
+    '<button type="button" class="segbtn' + (TICKER_WINDOW === "random" ? " on" : "") + '" id="winRandom">Random window</button>' +
+    '<button type="button" class="segbtn' + (TICKER_WINDOW === "latest" ? " on" : "") + '" id="winLatest">Latest</button>' +
+    "</span></div>" +
+    '<p class="small">Ten real charts: each a random window of that ticker\'s history, or Latest — the most recent candles first (handy for reading a position you hold), then stepping back through recent history. The ticker and dates stay hidden until you\'ve answered — then they\'re revealed with the verdict. Monthly history is short, so monthly windows repeat sooner. Real charts can be genuinely ambiguous; the rules still give the verdict.</p>' +
     '<p class="small"><strong>Educational only — not trading advice. Do your own research.</strong></p>' +
     '<p class="err" id="tickerErr" hidden></p></div>' +
     '<div class="styleopt"><span class="styleopt-label">Chart style</span>' +
     '<span class="segctl" role="group" aria-label="Chart style">' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "line" ? " on" : "") + '" id="styleLine">Line</button>' +
-    '<button type="button" class="segbtn' + (STYLE_PICK === "easy" ? " on" : "") + '" id="styleEasy">Candles (Easy)</button>' +
-    '<button type="button" class="segbtn' + (STYLE_PICK === "realistic" ? " on" : "") + '" id="styleReal">Candles (Realistic)</button>' +
+    '<button type="button" class="segbtn' + (STYLE_PICK === "easy" ? " on" : "") + '" id="styleEasy"' + (DATA_MODE === "ticker" ? " disabled" : "") + '>Candles (Easy)</button>' +
+    '<button type="button" class="segbtn' + (STYLE_PICK === "realistic" ? " on" : "") + '" id="styleReal"' + (DATA_MODE === "ticker" ? " disabled" : "") + '>Candles (Realistic)</button>' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "expert" ? " on" : "") + '" id="styleExpert">Expert</button>' +
     '<button type="button" class="segbtn' + (STYLE_PICK === "master" ? " on" : "") + '" id="styleMaster">Master</button>' +
     "</span></div>" +
+    '<p class="small" id="styleRealNote"' + (DATA_MODE === "ticker" ? "" : " hidden") + '>Candles (Easy) and Candles (Realistic) only shape generated candles, so they are greyed out for a real ticker — real candles are shown as-is. Line still applies.</p>' +
     '<p class="small">Line: a single line through the closes — no candles, no wicks — the way the Trade Phantoms mini-lesson teaches trend. In Line view the chart is judged on closes only and gaps are not considered, so the Include gaps option above does not apply while Line is selected. Candles (Easy): uniform candles — all green in an up-move, all red in a down-move. Candles (Realistic): body sizes vary and trends include counter-trend candles (some red in an up-move, some green in a down-move), like real price action — and under rule 1 each of those counter-trend candles, however small, is a segment of its own. Expert: the speed game, played on Candles (Realistic) charts — a clock starts when you tap Start, and the challenge is 10 correct answers in a row; one wrong answer ends the run. Master: the endless game, also on Candles (Realistic) charts — how many in a row can you get with no mistakes, when every chart gives you only one minute to decide? Ranks along the way start at Master (10 in a row), then Ninja, Turbo Charged, Grand Imperial Poobah and Trend Whisperer, then Phantom — and, at 50 in a row, Mr. Black.</p>' +
     '<label class="gapopt"><input type="checkbox" id="gapMarkChk"' + (SHOW_GAP_MARKERS ? " checked" : "") + '> Show gap markers</label>' +
     '<p class="small">Gap markers draw each gap the way your instructor does — as a plain candle body with no wicks, sitting between the two candles — so the gap stands out as its own mark. Turn it off and a gap shows only as open space between the candles.</p>' +
@@ -5579,7 +5624,21 @@ function renderIntro() {
     document.getElementById("modeRandom").classList.toggle("on", m === "random");
     document.getElementById("modeTicker").classList.toggle("on", m === "ticker");
     document.getElementById("tickerPanel").hidden = m !== "ticker";
+    /* Easy/Realistic only shape generated candles; with a real
+       ticker they do nothing, so grey them out (the pick itself is
+       kept, and restored untouched back in Random candles). Line
+       still applies to real data and stays available. */
+    document.getElementById("styleEasy").disabled = m === "ticker";
+    document.getElementById("styleReal").disabled = m === "ticker";
+    document.getElementById("styleRealNote").hidden = m !== "ticker";
   }
+  function setTickerWindow(w) {
+    TICKER_WINDOW = w;
+    document.getElementById("winRandom").classList.toggle("on", w === "random");
+    document.getElementById("winLatest").classList.toggle("on", w === "latest");
+  }
+  document.getElementById("winRandom").addEventListener("click", function () { setTickerWindow("random"); });
+  document.getElementById("winLatest").addEventListener("click", function () { setTickerWindow("latest"); });
   document.getElementById("modeRandom").addEventListener("click", function () { setDataMode("random"); });
   document.getElementById("modeTicker").addEventListener("click", function () { setDataMode("ticker"); });
   function setTickerTf(tf) {
