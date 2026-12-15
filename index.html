@@ -262,7 +262,7 @@ var PRISTINE_HTML = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
    panel quotes it, and screenshots carry it — so a stale copy (an
    old saved file, the Netlify backup, an older shared link) can be
    told apart from the current build at a glance. */
-var QUIZ_VERSION = "v2026.12.14.5";
+var QUIZ_VERSION = "v2026.12.14.6";
 var QUIZ_BUILD_DATE = "December 14, 2026";
 
 /* ---------------- utilities ---------------- */
@@ -4404,9 +4404,20 @@ function startTickerSet(symbol) {
    never fetches per chart. */
 function tickerGateHtml(prefix) {
   var mode = DATA_MODE !== "ticker" ? "random" : (TICKER_SURPRISE ? "surprise" : "choose");
-  function seg(id, label, on) {
+  /* Master runs climb to 50 in a row, and weekly (~105 candles) /
+     monthly (~25) history is too short to deal 50 distinct charts —
+     they would repeat long before the top rank. Master ticker runs
+     are therefore Daily only (~500 candles, ~469 window starts).
+     The shared TICKER_TF is left untouched, so a Weekly/Monthly pick
+     made on the start screen or Expert gate is still there when the
+     reader goes back; the Master gate simply overrides it to Daily
+     for its own run (see resolveGateSource). */
+  var dailyOnly = prefix === "mx";
+  var gateTf = dailyOnly ? "1d" : TICKER_TF;
+  function seg(id, label, on, disabled) {
     return '<button type="button" class="segbtn' + (on ? " on" : "") +
-      '" id="' + prefix + id + '">' + label + "</button>";
+      '" id="' + prefix + id + '"' + (disabled ? " disabled" : "") +
+      ">" + label + "</button>";
   }
   return '<div class="styleopt"><span class="styleopt-label">Charts</span>' +
     '<span class="segctl" role="group" aria-label="Chart source">' +
@@ -4423,9 +4434,9 @@ function tickerGateHtml(prefix) {
     'autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Ticker symbol"></div>' +
     '<div class="styleopt"><span class="styleopt-label">Timeframe</span>' +
     '<span class="segctl" role="group" aria-label="Timeframe">' +
-    seg("TfMonthly", "Monthly", TICKER_TF === "1mo") +
-    seg("TfWeekly", "Weekly", TICKER_TF === "1wk") +
-    seg("TfDaily", "Daily", TICKER_TF === "1d") +
+    seg("TfMonthly", "Monthly", gateTf === "1mo", dailyOnly) +
+    seg("TfWeekly", "Weekly", gateTf === "1wk", dailyOnly) +
+    seg("TfDaily", "Daily", gateTf === "1d") +
     "</span></div>" +
     '<div class="styleopt"><span class="styleopt-label">Window</span>' +
     '<span class="segctl" role="group" aria-label="Window">' +
@@ -4436,10 +4447,15 @@ function tickerGateHtml(prefix) {
     "Latest — the most recent candles first, then stepping back through recent " +
     "history. The ticker and dates stay hidden until you\'ve answered. " +
     "<strong>Educational only — not trading advice. Do your own research.</strong></p>" +
-    '<p class="small" id="' + prefix + 'MonthlyNote"' + (TICKER_TF === "1mo" ? "" : " hidden") +
-    ">Monthly history is only about 25 candles, so monthly charts use 16-candle " +
-    "windows and will repeat on a long run — windows are shuffled so the same " +
-    "chart doesn't come back until the others have had a turn.</p>" +
+    (dailyOnly
+      ? '<p class="small">Master ticker runs are Daily only: the climb runs to ' +
+        "50 in a row, and weekly/monthly history is too short — the charts " +
+        "would repeat long before the top. Daily history is deep enough to " +
+        "deal a fresh chart every time. Random candles are unaffected.</p>"
+      : '<p class="small" id="' + prefix + 'MonthlyNote"' + (TICKER_TF === "1mo" ? "" : " hidden") +
+        ">Monthly history is only about 25 candles, so monthly charts use 16-candle " +
+        "windows and will repeat on a long run — windows are shuffled so the same " +
+        "chart doesn't come back until the others have had a turn.</p>") +
     '<p class="err" id="' + prefix + 'TickerErr" hidden></p></div>';
 }
 function bindTickerGate(prefix) {
@@ -4459,6 +4475,7 @@ function bindTickerGate(prefix) {
   var gateIn = document.getElementById(prefix + "TickerIn");
   gateIn.addEventListener("input", function () { TICKER_SYMBOL = gateIn.value; });
   function setTf(tf) {
+    if (prefix === "mx") return;  // Master is Daily only; buttons disabled
     TICKER_TF = tf;
     document.getElementById(prefix + "MonthlyNote").hidden = tf !== "1mo";
     document.getElementById(prefix + "TfMonthly").classList.toggle("on", tf === "1mo");
@@ -4481,6 +4498,9 @@ function bindTickerGate(prefix) {
    one fetch, or rejects with a reader-facing message. */
 function resolveGateSource(prefix) {
   if (DATA_MODE !== "ticker") return Promise.resolve(null);
+  /* Master ("mx") overrides the shared timeframe to Daily for its
+     run without overwriting TICKER_TF (see tickerGateHtml). */
+  var tf = prefix === "mx" ? "1d" : TICKER_TF;
   var symbol;
   if (TICKER_SURPRISE) {
     symbol = TICKER_LIST[Math.floor(Math.random() * TICKER_LIST.length)];
@@ -4492,7 +4512,7 @@ function resolveGateSource(prefix) {
         "Type a ticker symbol like AAPL — or pick Random ticker."));
     }
   }
-  return fetchTickerSeries(symbol, TICKER_TF).then(function (series) {
+  return fetchTickerSeries(symbol, tf).then(function (series) {
     if (!series.length) {
       throw new Error("No candles came back for \\u201c" + symbol +
         "\\u201d — check the ticker symbol and try again.");
@@ -4501,12 +4521,12 @@ function resolveGateSource(prefix) {
       throw new Error("Only " + series.length + " candles came back for \\u201c" +
         symbol + "\\u201d — not enough to read a trend. Try Daily, or another ticker.");
     }
-    return { symbol: symbol, series: series };
+    return { symbol: symbol, series: series, tf: tf };
   });
 }
 function tickerQueue(src, count, avoidStart) {
   if (!src) return null;
-  return makeTickerQuestions(src.symbol, TICKER_TF, src.series, count, avoidStart);
+  return makeTickerQuestions(src.symbol, src.tf || TICKER_TF, src.series, count, avoidStart);
 }
 function nextRunChart(run) {
   if (run && run.queue && run.queue.length) {
