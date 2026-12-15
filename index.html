@@ -262,7 +262,7 @@ var PRISTINE_HTML = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
    panel quotes it, and screenshots carry it — so a stale copy (an
    old saved file, the Netlify backup, an older shared link) can be
    told apart from the current build at a glance. */
-var QUIZ_VERSION = "v2026.12.14.3";
+var QUIZ_VERSION = "v2026.12.14.4";
 var QUIZ_BUILD_DATE = "December 14, 2026";
 
 /* ---------------- utilities ---------------- */
@@ -4207,6 +4207,41 @@ function fmtCandleDate(t) {
   var months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   return months[d.getUTCMonth()] + " " + d.getUTCDate() + ", " + d.getUTCFullYear();
 }
+/* The relay's last weekly/monthly bar is the CURRENT, still-forming
+   period (verified Dec 14, 2026: the weekly bar stamped Sunday
+   Dec 13 and the December monthly bar both already carried Monday
+   Dec 14's trading). So no synthesis and no extra fetch: a window
+   ending at that bar gets it striped and graded provisionally.
+   Periods are judged in America/New_York, where the market lives. */
+function etParts(ms) {
+  var f = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York",
+    year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", hourCycle: "h23" });
+  var o = {};
+  f.formatToParts(new Date(ms)).forEach(function (x) { o[x.type] = +x.value; });
+  return o;
+}
+function isPartialBar(tf, t, nowMs) {
+  if ((tf !== "1wk" && tf !== "1mo") || !t) return false;
+  var b = etParts(t), n = etParts(nowMs == null ? Date.now() : nowMs);
+  var bd = Date.UTC(b.year, b.month - 1, b.day);
+  var nd = Date.UTC(n.year, n.month - 1, n.day);
+  if (tf === "1mo") {
+    if (b.year !== n.year || b.month !== n.month) return false;
+    var lastDay = new Date(Date.UTC(n.year, n.month, 0)).getUTCDate();
+    return !(n.day === lastDay && n.hour >= 16);
+  }
+  var diff = Math.round((nd - bd) / 86400000);
+  if (diff < 0 || diff > 5) return false;
+  return !(diff === 5 && n.hour >= 16);
+}
+function partialNoteHtml(q) {
+  if (!q.tickerInfo || !q.tickerInfo.partial) return "";
+  var per = q.tickerInfo.tf === "1mo" ? "month" : "week";
+  return '<p class="small">The striped last candle is the current ' + per +
+    ", still forming — its close is provisional and can change the reading by the " +
+    per + "'s end.</p>";
+}
 var TICKER_CACHE = {};
 function fetchTickerSeries(symbol, tf) {
   var key = symbol + "|" + tf;
@@ -4231,12 +4266,21 @@ function fetchTickerSeries(symbol, tf) {
 function makeTickerQuestion(symbol, tf, series, win) {
   var size = tickerWindowSize(tf, series.length);
   if (!win) win = pickWindow(series, size);
+  var partial = win[win.length - 1].t === series[series.length - 1].t &&
+    isPartialBar(tf, win[win.length - 1].t);
+  if (partial) {
+    win = win.slice();
+    var last = win[win.length - 1];
+    win[win.length - 1] = { o: last.o, h: last.h, l: last.l, c: last.c,
+                            t: last.t, partial: true };
+  }
   var chart = buildRealChart(win);
   chart.chartId = null;
   chart.tickerInfo = {
     symbol: symbol, tf: tf, tfLabel: TF_LABELS[tf] || tf,
     from: fmtCandleDate(win[0].t), to: fmtCandleDate(win[win.length - 1].t),
-    latest: win[win.length - 1].t === series[series.length - 1].t
+    latest: win[win.length - 1].t === series[series.length - 1].t,
+    partial: partial
   };
   return chart;
 }
@@ -4423,7 +4467,10 @@ function tickerRevealHtml(q) {
   return q.tickerInfo
     ? '<p class="ticker-reveal">That was ' + esc(q.tickerInfo.symbol) + " · " +
       esc(q.tickerInfo.tfLabel) + " · " + esc(q.tickerInfo.from) + " – " +
-      esc(q.tickerInfo.to) + (q.tickerInfo.latest ? " · latest candles" : "") + "</p>" +
+      esc(q.tickerInfo.to) + (q.tickerInfo.latest ? " · latest candles" : "") +
+      (q.tickerInfo.partial ? " · striped candle: current " +
+        (q.tickerInfo.tf === "1mo" ? "month" : "week") +
+        " still forming, verdict provisional" : "") + "</p>" +
       '<p class="small">Educational only — not trading advice. Do your own research.</p>'
     : "";
 }
@@ -4520,6 +4567,13 @@ function chartSVG(q, opts) {
   var cid = "cg" + (++CHART_SEQ);
   CHART_GEOM[cid] = { candles: candles, n: n, W: W, H: H, padL: padL, padT: padT, pw: pw, ph: ph, mn: mn, mx: mx };
   out.push('<svg class="chart" data-cg="' + cid + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + (lineMode ? "Line chart" : "Candlestick chart") + '">');
+  if (!lineMode && candles.some(function (cd) { return cd.partial; })) {
+    out.push('<defs>' +
+      '<pattern id="hatchUp' + cid + '" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+      '<rect width="6" height="6" fill="' + C_UP + '"/><rect width="3" height="6" fill="#ffffff" opacity="0.55"/></pattern>' +
+      '<pattern id="hatchDn' + cid + '" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+      '<rect width="6" height="6" fill="' + C_DN + '"/><rect width="3" height="6" fill="#ffffff" opacity="0.55"/></pattern></defs>');
+  }
   var g, gy;
   for (g = 0; g <= 4; g++) {
     gy = padT + ph * g / 4;
@@ -4940,8 +4994,9 @@ function chartSVG(q, opts) {
            centred on its range — never thinner than before. */
         if (yB - yT < 1.6) { var yCB = (yHiB + yLoB) / 2; yT = yCB - 0.8; yB = yCB + 0.8; }
       }
+      var fill = c.partial ? "url(#" + (c.c >= c.o ? "hatchUp" : "hatchDn") + cid + ")" : colr;
       out.push('<rect x="' + (X(i) - cw / 2) + '" y="' + yT + '" width="' + cw + '" height="' +
-        (yB - yT) + '" fill="' + colr + '"' + op + "/>");
+        (yB - yT) + '" fill="' + fill + '"' + (c.partial ? ' stroke="' + colr + '" stroke-width="1"' : "") + op + "/>");
     }
   }
   /* control circles + labels (labels nudged apart if they collide) */
@@ -5803,6 +5858,7 @@ function renderQuestion() {
   app.innerHTML = head +
     '<div class="card">' +
     '<div id="chartbox">' + chartSVG(q, { bare: true }) + "</div>" +
+    partialNoteHtml(q) +
     '<p class="small">Drag across the chart — a cursor follows, naming the candle under it and the exact price at that height.</p>' +
     '<p class="qtext">What state is the market in at the end of this chart?</p>' +
     '<div class="answers">' +
@@ -6308,6 +6364,7 @@ function renderExpertQuestion() {
     '<button class="btn topback" id="exHomeBtn">Back to start</button></div>' +
     '<div class="card">' +
     '<div id="chartbox">' + chartSVG(q, { bare: true }) + "</div>" +
+    partialNoteHtml(q) +
     '<p class="small">Drag across the chart — a cursor follows, naming the candle under it and the exact price at that height.</p>' +
     '<p class="qtext">What state is the market in at the end of this chart?</p>' +
     '<div class="answers">' +
@@ -6666,6 +6723,7 @@ function renderMasterQuestion() {
     '<button class="btn topback" id="mxHomeBtn">Back to start</button></div>' +
     '<div class="card">' +
     '<div id="chartbox">' + chartSVG(q, { bare: true }) + "</div>" +
+    partialNoteHtml(q) +
     '<p class="small">Drag across the chart — a cursor follows, naming the candle under it and the exact price at that height. The countdown is this chart\u2019s minute: when it reaches zero, the run ends.</p>' +
     '<p class="qtext">What state is the market in at the end of this chart?</p>' +
     '<div class="answers">' +
