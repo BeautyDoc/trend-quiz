@@ -262,8 +262,8 @@ var PRISTINE_HTML = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
    panel quotes it, and screenshots carry it — so a stale copy (an
    old saved file, the Netlify backup, an older shared link) can be
    told apart from the current build at a glance. */
-var QUIZ_VERSION = "v2026.12.14.6";
-var QUIZ_BUILD_DATE = "December 14, 2026";
+var QUIZ_VERSION = "v2026.12.22.1";
+var QUIZ_BUILD_DATE = "December 22, 2026";
 
 /* ---------------- utilities ---------------- */
 /* Every random draw in chart generation goes through RNG(), which is
@@ -4313,6 +4313,13 @@ function shuffledStarts(starts, avoidFirst) {
   return a;
 }
 function makeTickerQuestions(symbol, tf, series, count, avoidStart) {
+  /* Every real chart is graded with its gaps: they are part of the
+     data, so a ticker run forces Include gaps on, whatever the
+     reader's Random-candles pick is (that pick is restored when a
+     random set/run starts). This is the one door every ticker chart
+     passes through — start-screen sets and Expert/Master queues
+     alike — so the lock holds however the run was started. */
+  forceGapsOn();
   var size = tickerWindowSize(tf, series.length);
   var step = Math.max(1, Math.floor(size / 4));
   var maxStart = Math.max(0, series.length - size);
@@ -5207,6 +5214,9 @@ function attachCursor(svg, G) {
 /* ---------------- quiz state and screens ---------------- */
 var app = document.getElementById("app");
 var INCLUDE_GAPS = true;  // start-screen toggle; false = truly gap-free charts
+var GAPS_PICK = true;     // the reader's own Include-gaps pick for Random candles:
+                          // kept while a real ticker forces gaps on, restored after
+var GAPS_FORCED = false;  // true while Real ticker mode holds Include gaps on
 var CANDLE_STYLE = "easy";     // start-screen toggle: "easy" | "realistic" | "line"
 var STYLE_PICK = "easy";       // the style the reader picked — the three above, "expert" or "master".
 var GEN_STYLE_PICK = "easy";   // last Easy/Realistic pick; restored by the ticker-mode Candles button and back in Random candles
@@ -5226,6 +5236,38 @@ var mx = null;         // Master run state {phase, streak, t0, deadline, timer, 
 var bd = null;         // Segment Summary state {step}
 var st = null;         // control-point replay state {step, total, timer, speed}
 var answered = false;  // current question answered (until try-again)
+
+/* A real chart's gaps are in the data — they cannot be taken out —
+   so while Real ticker is the chosen source, Include gaps is forced
+   on and its start-screen checkbox locked. The reader's own pick
+   for Random candles is kept in GAPS_PICK and restored untouched
+   when Random candles take over again (the same pick-preservation
+   the Easy/Realistic grey-out uses for GEN_STYLE_PICK). */
+function forceGapsOn() {
+  if (!GAPS_FORCED) { GAPS_PICK = INCLUDE_GAPS; GAPS_FORCED = true; }
+  INCLUDE_GAPS = true;
+}
+function releaseGaps() {
+  if (GAPS_FORCED) { INCLUDE_GAPS = GAPS_PICK; GAPS_FORCED = false; }
+}
+/* Applies the Include-gaps lock state to the start-screen option:
+   locked (disabled, greyed, showing gaps on) while Line is the
+   style — Line never considers gaps — or while Real ticker is the
+   source — its gaps cannot be removed. Otherwise the checkbox
+   shows the stored INCLUDE_GAPS pick and stays free. */
+function applyGapOpt() {
+  var gc = document.getElementById("gapChk");
+  if (!gc) return;
+  var locked = CANDLE_STYLE === "line" || DATA_MODE === "ticker";
+  gc.checked = DATA_MODE === "ticker" ? true : INCLUDE_GAPS;
+  gc.disabled = locked;
+  var lab = document.getElementById("gapOptLabel");
+  if (lab) lab.classList.toggle("off", locked);
+  var help = document.getElementById("gapOptHelp");
+  if (help) help.classList.toggle("off", locked);
+  var note = document.getElementById("gapLockNote");
+  if (note && DATA_MODE !== "ticker") note.hidden = true;
+}
 
 function stateName(a) { return a === "up" ? "Uptrend" : a === "down" ? "Downtrend" : "Consolidation"; }
 function statePhrase(a) { return a === "up" ? "an uptrend" : a === "down" ? "a downtrend" : "consolidation"; }
@@ -5289,19 +5331,12 @@ function setCandleStyle(s) {
   var sb = document.getElementById("start");
   if (sb) sb.textContent = s === "expert" ? "Start an Expert run"
     : s === "master" ? "Start a Master run" : "Start a set of 10";
-  /* Line view never considers gaps, so while Line is selected the
-     Include-gaps option stays visible but grayed out and disabled.
-     Its checkbox state — and the stored INCLUDE_GAPS value — is left
-     exactly as it was, so switching back to a candle style restores
-     it untouched. */
-  var gc = document.getElementById("gapChk");
-  if (gc) {
-    gc.disabled = s === "line";
-    var lab = document.getElementById("gapOptLabel");
-    if (lab) lab.classList.toggle("off", s === "line");
-    var help = document.getElementById("gapOptHelp");
-    if (help) help.classList.toggle("off", s === "line");
-  }
+  /* The Include-gaps option locks while Line is selected (Line
+     never considers gaps) and while Real ticker is the source (its
+     gaps cannot be removed); applyGapOpt applies that state. The
+     stored INCLUDE_GAPS value is left exactly as it was, so
+     switching back restores it untouched. */
+  applyGapOpt();
 }
 
 /* The five rules, numbered — the one list shown on the start screen
@@ -5695,6 +5730,9 @@ function renderIntro() {
   endExpertRun();
   endMasterRun();
   quiz = null;
+  /* Include gaps locks (greyed, disabled, showing on) while Line is
+     the style or a real ticker is the source — see applyGapOpt. */
+  var gapLocked = CANDLE_STYLE === "line" || DATA_MODE === "ticker";
   app.innerHTML =
     "<h1>Trend Quiz</h1>" +
     '<p class="sub">Read the chart, call the state of the market — the Trade Phantoms way. ' +
@@ -5702,8 +5740,9 @@ function renderIntro() {
     "and control points appear once you've answered.</p>" +
     '<div class="card"><h2>The rules that decide every chart</h2>' +
     RULES_LIST_HTML +
-    '<label class="gapopt' + (CANDLE_STYLE === "line" ? " off" : "") + '" id="gapOptLabel"><input type="checkbox" id="gapChk"' + (INCLUDE_GAPS ? " checked" : "") + (CANDLE_STYLE === "line" ? " disabled" : "") + '> Include gaps in charts</label>' +
-    '<p class="small' + (CANDLE_STYLE === "line" ? " off" : "") + '" id="gapOptHelp">With gaps on, some charts include gaps: one that jumps past the far control point breaks the trend (rule 3), one against the trend that stops short of it is a retracement that moves the control point to the gap price (rule 4), and even a tiny gap against the move, sitting between directional candles, counts as a segment all by itself (rule 1). Uncheck it to train on gap-free charts: no gap retraces and no gaps between candles. (In Line view gaps are never considered, so this option is inactive there.)</p>' +
+    '<label class="gapopt' + (gapLocked ? " off" : "") + '" id="gapOptLabel"><input type="checkbox" id="gapChk"' + ((INCLUDE_GAPS || DATA_MODE === "ticker") ? " checked" : "") + (gapLocked ? " disabled" : "") + '> Include gaps in charts</label>' +
+    '<p class="small' + (gapLocked ? " off" : "") + '" id="gapOptHelp">With gaps on, some charts include gaps: one that jumps past the far control point breaks the trend (rule 3), one against the trend that stops short of it is a retracement that moves the control point to the gap price (rule 4), and even a tiny gap against the move, sitting between directional candles, counts as a segment all by itself (rule 1). Uncheck it to train on gap-free charts: no gap retraces and no gaps between candles. (In Line view gaps are never considered, so this option is inactive there.)</p>' +
+    '<p class="small" id="gapLockNote" hidden>Can\'t change gaps on real tickers — the gaps are part of the real chart, so they\'re always included.</p>' +
     '<div class="styleopt"><span class="styleopt-label">Charts</span>' +
     '<span class="segctl" role="group" aria-label="Chart source">' +
     '<button type="button" class="segbtn' + (DATA_MODE === "random" ? " on" : "") + '" id="modeRandom">Random candles</button>' +
@@ -5756,6 +5795,14 @@ function renderIntro() {
     "</div>";
   var gapChk = document.getElementById("gapChk");
   gapChk.addEventListener("change", function () { INCLUDE_GAPS = gapChk.checked; });
+  /* A locked checkbox takes no clicks itself; a tap on its label
+     while a real ticker is the source explains why it is locked. */
+  document.getElementById("gapOptLabel").addEventListener("click", function () {
+    if (DATA_MODE === "ticker") {
+      var note = document.getElementById("gapLockNote");
+      if (note) note.hidden = false;
+    }
+  });
   document.getElementById("styleEasy").addEventListener("click", function () { setCandleStyle("easy"); });
   document.getElementById("styleReal").addEventListener("click", function () { setCandleStyle("realistic"); });
   document.getElementById("styleLine").addEventListener("click", function () { setCandleStyle("line"); });
@@ -5766,6 +5813,12 @@ function renderIntro() {
   gmChk.addEventListener("change", function () { SHOW_GAP_MARKERS = gmChk.checked; });
   function setDataMode(m) {
     DATA_MODE = m;
+    /* A real ticker's gaps are in the data and cannot be removed:
+       entering Real ticker forces Include gaps on and locks the
+       option; returning to Random candles restores the reader's
+       own pick untouched. */
+    if (m === "ticker") forceGapsOn(); else releaseGaps();
+    applyGapOpt();
     document.getElementById("modeRandom").classList.toggle("on", m === "random");
     document.getElementById("modeTicker").classList.toggle("on", m === "ticker");
     document.getElementById("tickerPanel").hidden = m !== "ticker";
@@ -5891,6 +5944,7 @@ function startReplay() {
 }
 
 function newSet() {
+  releaseGaps();  // a random set grades by the reader's own gaps pick again
   var up = randi(2, 5);
   var down = randi(2, Math.min(5, 9 - up));
   var targets = [];
@@ -6431,6 +6485,7 @@ function genExpertChart() {
 }
 function startExpertRun(src) {
   endExpertRun();
+  if (!src) releaseGaps();  // a random run restores the reader's own gaps pick
   CANDLE_STYLE = "realistic";  // Expert charts are Realistic charts; STYLE_PICK stays "expert"
   ex = { phase: "run", streak: 0, t0: performance.now(), timer: null, nextTimer: null,
          lock: false, chart: null, result: null, src: src || null,
@@ -6787,6 +6842,7 @@ function renderMasterGate() {
 function startMasterRun(src) {
   endMasterRun();
   endExpertRun();
+  if (!src) releaseGaps();  // a random run restores the reader's own gaps pick
   CANDLE_STYLE = "realistic";  // Master charts are Realistic charts; STYLE_PICK stays "master"
   mx = { phase: "run", streak: 0, t0: performance.now(), deadline: 0, timer: null, nextTimer: null,
          lock: false, chart: null, result: null, src: src || null,
@@ -7042,6 +7098,6 @@ function renderResults() {
 
 renderIntro();
 </script>
-<script>document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('[data-dl]').forEach(function(e){e.remove();});});</script><!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "16250e208c8943989c17f8182f56d36f"}'></script><!-- End Cloudflare Web Analytics -->
+ <script>document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('[data-dl]').forEach(function(e){e.remove();});});</script><!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "16250e208c8943989c17f8182f56d36f"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
